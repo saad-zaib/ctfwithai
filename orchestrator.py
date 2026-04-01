@@ -1,0 +1,256 @@
+"""
+orchestrator.py
+
+The Orchestrator manages the full generation pipeline:
+1. Spin up sandbox
+2. Run ReAct agent (multi-phase: research → build → deploy → exploit)
+4. Register the lab
+"""
+
+import uuid
+import logging
+import json
+import time
+from pathlib import Path
+
+import shutil
+
+from config import MAX_RETRIES, WORKSPACE_DIR, VALIDATOR_ENABLED, MAX_GENERATION_RETRIES
+from tools.register_lab import RegisterLabTool
+from sandbox import DockerSandbox
+from agent import ReActAgent
+from lightweight_validator import run_validation
+from llm.client import unload_ollama_model, wait_for_ollama
+
+
+logger = logging.getLogger(__name__)
+
+
+class Orchestrator:
+
+    def __init__(self):
+        self.register_tool = RegisterLabTool()
+
+    def generate_lab(self, spec: dict, user_id: str = "anonymous") -> dict:
+        """
+        Main entry point. Receives spec from frontend.
+        Spins up sandbox, runs agent, validates, registers.
+        """
+        if "lab_id" not in spec:
+            spec["lab_id"] = f"lab_{uuid.uuid4().hex[:8]}"
+
+        lab_id = spec["lab_id"]
+        logger.info(f"[Orchestrator] Starting generation for lab {lab_id}")
+        logger.info(f"[Orchestrator] Spec: {spec.get('vuln_type')} / {spec.get('difficulty')}")
+
+        start_time = time.time()
+        sandbox = DockerSandbox()
+
+        try:
+            # ── 1. Start Sandbox ────────────────────────────────────────
+            sandbox.start(lab_id)
+
+            # ── 2. Generation + Validation Retry Loop ──────────────────
+            workspace_path = str(sandbox.host_workspace_dir)
+            assigned_port = sandbox.assigned_port
+            spec["assigned_port"] = assigned_port
+            service_url = f"http://localhost:{assigned_port}"
+
+            result = {}
+            validation = {}
+            generation_succeeded = False
+
+            for attempt in range(1, MAX_GENERATION_RETRIES + 1):
+                logger.info(f"[Orchestrator] Generation attempt {attempt}/{MAX_GENERATION_RETRIES}")
+
+                # Clean workspace for retry (skip on first attempt)
+                if attempt > 1:
+                    logger.info(f"[Orchestrator] Cleaning workspace for retry attempt {attempt}")
+                    self._clean_workspace(sandbox.host_workspace_dir)
+                    unload_ollama_model()
+                    time.sleep(2)
+                    wait_for_ollama(max_wait=30)
+
+                # ── Run ReAct Agent (Phase 1-3) ────────────────────────
+                agent = ReActAgent(spec=spec, sandbox=sandbox, workspace=workspace_path)
+                result = agent.run()
+
+                if result.get("status") != "success":
+                    logger.warning(
+                        f"[Orchestrator] Attempt {attempt}: Agent failed — "
+                        f"{result.get('reason', result.get('error'))}"
+                    )
+                    continue  # retry generation
+
+                elapsed_gen = time.time() - start_time
+                logger.info(
+                    f"[Orchestrator] Agent completed in {elapsed_gen:.0f}s, "
+                    f"{result.get('iterations', '?')} iterations"
+                )
+
+                # ── Phase 4 — Lightweight White-Box Validation ─────────
+                if VALIDATOR_ENABLED:
+                    logger.info(
+                        "[Orchestrator] 🧹 Agent phase complete. "
+                        "Dumping agent VRAM context before validation..."
+                    )
+                    unload_ollama_model()
+                    time.sleep(2)
+                    wait_for_ollama(max_wait=30)
+
+                    logger.info(
+                        f"[Orchestrator] 🔍 Phase 4: Lightweight validation "
+                        f"starting for lab {lab_id} (attempt {attempt})"
+                    )
+                    validation = run_validation(
+                        spec=spec,
+                        workspace_dir=str(sandbox.host_workspace_dir),
+                        service_url=service_url,
+                    )
+                    v_status = validation.get("validation_status", "unknown")
+                    v_flag = validation.get("found_flag", False)
+                    v_elapsed = validation.get("elapsed", 0)
+                    v_log = validation.get("log_path", "")
+                    logger.info(
+                        f"[Orchestrator] Phase 4 result: status={v_status} "
+                        f"flag_found={v_flag} elapsed={v_elapsed}s"
+                    )
+                    if v_log:
+                        logger.info(f"[Orchestrator] Validation debug log: {v_log}")
+
+                    if validation.get("validated"):
+                        logger.info(
+                            f"[Orchestrator] ✅ Validation passed on attempt {attempt}"
+                        )
+                        generation_succeeded = True
+                        break  # Success!
+                    else:
+                        logger.warning(
+                            f"[Orchestrator] ❌ Attempt {attempt}: Validation failed — "
+                            f"{validation.get('details', 'unknown reason')}"
+                        )
+                        if attempt < MAX_GENERATION_RETRIES:
+                            logger.info("[Orchestrator] Will retry generation...")
+                        continue  # retry
+                else:
+                    logger.info(
+                        "[Orchestrator] Phase 4 skipped — VALIDATOR_ENABLED=false"
+                    )
+                    validation = {
+                        "validation_status": "skipped",
+                        "found_flag": False,
+                        "elapsed": 0,
+                    }
+                    generation_succeeded = True
+                    break  # No validation, accept the lab
+
+            # ── Check if all attempts failed ───────────────────────────
+            if not generation_succeeded:
+                logger.error(
+                    f"[Orchestrator] All {MAX_GENERATION_RETRIES} generation "
+                    f"attempts failed for lab {lab_id}"
+                )
+                return {
+                    "status": "failed",
+                    "lab_id": lab_id,
+                    "error_history": [
+                        f"All {MAX_GENERATION_RETRIES} generation attempts failed"
+                    ],
+                    "message": (
+                        f"Lab generation failed after {MAX_GENERATION_RETRIES} attempts. "
+                        f"Last failure: {validation.get('details', result.get('reason', 'unknown'))}"
+                    ),
+                    "iterations": result.get("iterations", 0),
+                    "phase": result.get("phase", "unknown"),
+                }
+
+            # ── 4. Create metadata ──────────────────────────────────────────
+            meta_dir = sandbox.host_workspace_dir / "meta"
+            meta_dir.mkdir(parents=True, exist_ok=True)
+
+            challenge_data = {
+                "title": spec.get("title", f"{spec.get('vuln_type', 'Challenge')} Lab"),
+                "description": spec.get("description", "Generated by VulnForge CTF Engine"),
+                "category": spec.get("category", "web"),
+                "difficulty": spec.get("difficulty", "medium"),
+                "flag": spec.get("flag", "CTF{flag_not_found}"),
+                "vuln_type": spec.get("vuln_type", "unknown"),
+                "ports": {"web_service": assigned_port},
+            }
+            (meta_dir / "challenge.json").write_text(json.dumps(challenge_data, indent=2))
+
+            par_time = round(time.time() - start_time, 2)
+            service_urls = {"app": f"http://localhost:{assigned_port}"}
+
+            # ── 5. Register Lab ─────────────────────────────────────────
+            logger.info("[Orchestrator] Registering lab...")
+            try:
+                reg_result = self.register_tool.register(
+                    lab_dir=str(sandbox.host_workspace_dir),
+                    service_urls=service_urls,
+                    par_time=par_time,
+                    user_id=user_id,
+                )
+            except Exception as e:
+                logger.warning(f"[Orchestrator] Registration failed (non-blocking): {e}")
+                reg_result = {
+                    "session_token": "none",
+                    "expires_at": "none",
+                    "challenge_title": challenge_data["title"],
+                    "challenge_description": challenge_data["description"],
+                }
+
+            logger.info(f"[Orchestrator] ✅ Lab {lab_id} ready in {par_time}s!")
+
+            return {
+                "status": "success",
+                "lab_id": lab_id,
+                "service_urls": service_urls,
+                "par_time": par_time,
+                "iterations": result.get("iterations", 0),
+                "session_token": reg_result.get("session_token"),
+                "expires_at": reg_result.get("expires_at"),
+                "challenge_title": reg_result.get("challenge_title"),
+                "challenge_description": reg_result.get("challenge_description"),
+                # ── Phase 4 validation ──
+                "validation_status":   validation.get("validation_status", "skipped"),
+                "validation_passed":   validation.get("validated", False),
+                "flag_confirmed":      validation.get("found_flag", False),
+                "vuln_confirmed":      validation.get("vuln_confirmed", False),
+                "validation_elapsed":  validation.get("elapsed", 0),
+                "validation_details":  validation.get("details", ""),
+                "validation_log_path": validation.get("log_path", ""),
+                "message": (
+                    f"Lab ready! Target: {service_urls.get('app')} | "
+                    f"Time: {par_time}s | Iterations: {result.get('iterations', '?')} | "
+                    f"Validation: {validation.get('validation_status', 'skipped')}"
+                ),
+            }
+
+        except Exception as e:
+            logger.error(f"[Orchestrator] Unhandled error: {e}", exc_info=True)
+            return {
+                "status": "failed",
+                "lab_id": lab_id,
+                "error_history": [str(e)],
+                "message": f"Lab generation failed: {e}",
+            }
+
+        finally:
+            # Keep sandbox running so the lab containers stay up
+            # Only clean up the sandbox container, not the workspace
+            pass
+
+    def _clean_workspace(self, workspace_dir: Path):
+        """Wipe generated files for a fresh retry, preserving meta/logs."""
+        try:
+            for item in workspace_dir.iterdir():
+                if item.name in ('.git', 'meta', 'validation_debug.log', 'chat_history.log'):
+                    continue
+                if item.is_dir():
+                    shutil.rmtree(item, ignore_errors=True)
+                else:
+                    item.unlink(missing_ok=True)
+            logger.info(f"[Orchestrator] Workspace cleaned: {workspace_dir}")
+        except Exception as e:
+            logger.warning(f"[Orchestrator] Workspace cleanup error: {e}")

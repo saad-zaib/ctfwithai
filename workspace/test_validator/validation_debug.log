@@ -1,0 +1,50 @@
+
+══════════════════════════════════════════════════════════════════════
+  LIGHTWEIGHT VALIDATOR SESSION STARTED
+══════════════════════════════════════════════════════════════════════
+Timestamp: 2026-03-26T04:19:57Z
+
+══════════════════════════════════════════════════════════════════════
+  LIGHTWEIGHT VALIDATOR SESSION STARTED
+══════════════════════════════════════════════════════════════════════
+Timestamp: 2026-03-26T04:19:57Z
+
+── Unintended Exposure Check ──
+  ❌ Flag found at /flag.txt without exploitation (HTTP 200)
+
+══════════════════════════════════════════════════════════════════════
+  LIGHTWEIGHT VALIDATOR SESSION STARTED
+══════════════════════════════════════════════════════════════════════
+Timestamp: 2026-03-26T04:19:57Z
+
+── Unintended Exposure Check ──
+  ❌ Flag found in HTML source at /
+
+══════════════════════════════════════════════════════════════════════
+  LIGHTWEIGHT VALIDATOR SESSION STARTED
+══════════════════════════════════════════════════════════════════════
+Timestamp: 2026-03-26T04:19:57Z
+
+══════════════════════════════════════════════════════════════════════
+  LIGHTWEIGHT VALIDATOR SESSION STARTED
+══════════════════════════════════════════════════════════════════════
+Timestamp: 2026-03-26T04:19:57Z
+
+── Unintended Exposure Check ──
+  ✅ No unintended exposure found
+
+══════════════════════════════════════════════════════════════════════
+  LIGHTWEIGHT VALIDATOR SESSION STARTED
+══════════════════════════════════════════════════════════════════════
+Timestamp: 2026-03-26T04:19:57Z
+
+── Unintended Exposure Check ──
+  ✅ No unintended exposure found
+
+══════════════════════════════════════════════════════════════════════
+  LIGHTWEIGHT VALIDATOR SESSION STARTED
+══════════════════════════════════════════════════════════════════════
+Timestamp: 2026-03-26T04:19:57Z
+
+── Unintended Exposure Check ──
+  ❌ Flag found at API endpoint /api/user/1 without exploitation
