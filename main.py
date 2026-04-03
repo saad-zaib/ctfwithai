@@ -2,22 +2,28 @@
 main.py — FastAPI server for the CTF Generation Engine
 
 Endpoints:
-  POST /generate          — Generate a new lab from spec JSON
-  GET  /lab/{lab_id}      — Get lab details
-  POST /lab/{lab_id}/flag — Submit a flag
-  GET  /lab/{lab_id}/hints — Get hints
-  GET  /health            — Health check + LLM connectivity check
+  POST /generate                    — Generate a new lab from spec JSON
+  GET  /jobs/{job_id}              — Poll job status
+  GET  /lab/{lab_id}               — Get lab details
+  POST /lab/{lab_id}/flag          — Submit a flag
+  GET  /lab/{lab_id}/hints         — Get hints
+  GET  /workspace/{lab_id}/download — Download generated lab as zip (for remote backend)
+  GET  /health                     — Health check + LLM connectivity check
 """
 
+import io
 import logging
 import asyncio
 import uuid
+import zipfile
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Optional
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from config import ENGINE_HOST, ENGINE_PORT, WORKSPACE_DIR, VALIDATOR_ENABLED
@@ -44,7 +50,7 @@ if DEBUG_MODE:
     file_handler.setLevel(logging.DEBUG)
     file_handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
     logging.getLogger().addHandler(file_handler)
-    
+
 logger = logging.getLogger(__name__)
 if DEBUG_MODE:
     logger.info("🔍 DEBUG MODE ENABLED — verbose logging active, writing to ctf_engine_debug.log")
@@ -306,6 +312,43 @@ def list_jobs():
             for jid, j in jobs.items()
         ],
     }
+
+
+@app.get("/workspace/{lab_id}/download")
+def download_lab_workspace(lab_id: str):
+    """
+    Download the generated lab workspace as a zip file.
+
+    The remote backend (test-ctf-backend) calls this after polling /jobs/{job_id}
+    returns 'done', to pull the full lab source tree onto its own filesystem so
+    it can start Docker containers locally.
+
+    Returns a streaming zip of WORKSPACE_DIR/{lab_id}/
+    """
+    lab_path = Path(WORKSPACE_DIR) / lab_id
+    if not lab_path.exists() or not lab_path.is_dir():
+        raise HTTPException(
+            status_code=404,
+            detail=f"Lab workspace '{lab_id}' not found on engine server."
+        )
+
+    def _zip_stream():
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for file_path in lab_path.rglob("*"):
+                if file_path.is_file():
+                    arcname = file_path.relative_to(lab_path)
+                    zf.write(file_path, arcname=arcname)
+        buf.seek(0)
+        yield buf.read()
+
+    logger.info(f"[Download] Streaming workspace zip for lab {lab_id}")
+    return StreamingResponse(
+        _zip_stream(),
+        media_type="application/zip",
+        headers={"Content-Disposition": f"attachment; filename={lab_id}.zip"},
+    )
+
 
 
 # ── Background task ──
