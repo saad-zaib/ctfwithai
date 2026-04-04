@@ -110,6 +110,8 @@ class Checkpoint:
         self.file_contents: dict[str, str] = {}
         # Audit tracking
         self.audit_done:     bool = False  # audit phase completed
+        # Syntax validation tracking
+        self.syntax_validated: bool = False  # syntax gate passed
         # Deploy sequence tracking — enforced before DONE is accepted
         self.docker_built:   bool = False  # docker_build succeeded
         self.docker_upped:   bool = False  # docker_up succeeded
@@ -225,7 +227,10 @@ def compact_for_phase(
             f"CRITICAL: The system has securely assigned host port {port} for your lab.\n"
             f"In your docker-compose.yml, you MUST strictly map this port using `{port}:<your_internal_port>`.\n"
             f"Do NOT use any other host port. "
-            f"Do NOT call web_search. Write files directly using write_file."
+            f"Do NOT call web_search. Write files directly using write_file.\n\n"
+            f"IMPORTANT — WEB UI: This is a web vulnerability lab. Every user-facing endpoint "
+            f"MUST return HTML pages (with inline CSS styling), NOT JSON. "
+            f"Include HTML forms for user input (login, search, etc.) and a result/dashboard page."
         ),
         AgentPhase.AUDIT: (
             f"[AUDIT PHASE]\n"
@@ -365,6 +370,31 @@ class ReActAgent:
 
             # ── Phase transition: compact context ─────────────────────────────
             current_phase = self.checkpoint.phase
+
+            # ── Syntax gate: block AUDIT/DEPLOY until syntax is clean ─────────
+            if (current_phase in (AgentPhase.AUDIT, AgentPhase.DEPLOY)
+                    and last_phase == AgentPhase.BUILD
+                    and not self.checkpoint.syntax_validated):
+                syntax_errors = self._run_syntax_gate()
+                if syntax_errors:
+                    # Stay in BUILD phase — don't allow transition
+                    self.checkpoint.phase = AgentPhase.BUILD
+                    current_phase = AgentPhase.BUILD
+                    error_report = "\n".join(f"  ❌ {e}" for e in syntax_errors)
+                    messages.append({
+                        "role": "user",
+                        "content": (
+                            f"⚠️ SYNTAX VALIDATION FAILED — fix these errors before deploying:\n"
+                            f"{error_report}\n\n"
+                            f"Use write_file to rewrite the broken file(s) with correct syntax, "
+                            f"then the system will re-check automatically."
+                        ),
+                    })
+                    logger.warning(f"[Agent] Syntax gate blocked transition: {len(syntax_errors)} error(s)")
+                else:
+                    self.checkpoint.syntax_validated = True
+                    logger.info("[Agent] ✅ Syntax gate passed — all source files valid")
+
             if current_phase != last_phase and current_phase in (
                 AgentPhase.BUILD, AgentPhase.AUDIT, AgentPhase.DEPLOY
             ):
@@ -423,8 +453,25 @@ class ReActAgent:
             if not tool_calls:
                 # Fallback: try single-call parser on think-free text
                 t, a = parse_tool_call(clean_response)
-                if t:
+                if t and (a or t.upper() == "DONE"):
                     tool_calls = [(t, a)]
+                elif t:
+                    # Tool name found but args parsing completely failed
+                    logger.warning(f"[Agent] Tool '{t}' found but args parsing failed — giving guidance")
+                    messages.append({
+                        "role": "user",
+                        "content": (
+                            f"⚠️ Your {t}() call FAILED — the JSON in <args> was malformed "
+                            f"(likely due to complex HTML content with nested quotes).\n\n"
+                            f"FIX: Split large files into parts:\n"
+                            f"  1. write_file(path, SKELETON_CODE) — just the Python/JS logic, NO inline HTML\n"
+                            f"  2. write_file(path_template, HTML_CONTENT) — HTML in a SEPARATE template file\n"
+                            f"OR keep ALL content short and use single quotes in HTML attributes.\n\n"
+                            f"Keep the <args> JSON simple and SHORT."
+                        ),
+                    })
+                    _chat_log(f"[ITER {iteration}] PARSE FAILURE for {t} — guided LLM to split files")
+                    continue
 
             _chat_log(f"[ITER {iteration}] LLM → {len(tool_calls)} tool call(s)\n{clean_response[:2000]}")
 
@@ -491,19 +538,6 @@ class ReActAgent:
                         "iterations": iteration,
                         "summary":    args.get("summary", "Lab generated and deployed successfully."),
                     }
-
-                # ── Order guard ───────────────────────────────────────────────
-                if tool_name == "docker_up" and not self.checkpoint.docker_built:
-                    logger.warning("[Agent] docker_up called before docker_build — redirecting")
-                    messages.append({
-                        "role": "user",
-                        "content": (
-                            "docker_up rejected: you must run docker_build first.\n"
-                            "Call docker_build(context_path=\".\") now, then docker_up after it succeeds."
-                        ),
-                    })
-                    should_continue = True
-                    break
 
                 # ── Ensure port in args matches assigned port ─────────────────
                 assigned = self.spec.get("assigned_port", 3000)
@@ -649,6 +683,94 @@ class ReActAgent:
             pass
         return False
 
+    def _run_syntax_gate(self) -> list[str]:
+        """
+        Run syntax checks on all source files inside the sandbox container.
+        Returns a list of error strings (empty = all clean).
+        """
+        if not self.sandbox or not self.sandbox.is_running:
+            logger.warning("[Agent] Syntax gate skipped — sandbox not running")
+            return []
+
+        # Find all source files in /workspace (exclude node_modules, .git, etc.)
+        find_cmd = (
+            "find /workspace -maxdepth 3 -type f "
+            "\\( -name '*.js' -o -name '*.py' -o -name '*.php' -o -name '*.json' -o -name '*.rb' \\) "
+            "! -path '*/node_modules/*' ! -path '*/.git/*' ! -path '*/meta/*' "
+            "2>/dev/null"
+        )
+        files_output = self.sandbox.execute_bash(find_cmd, timeout=10)
+
+        if files_output.startswith("Error:") or not files_output.strip():
+            logger.info("[Agent] Syntax gate: no source files found or find failed")
+            return []
+
+        errors = []
+        for filepath in files_output.strip().split('\n'):
+            filepath = filepath.strip()
+            if not filepath or filepath.startswith("Error:"):
+                continue
+
+            # Determine file extension
+            ext = filepath.rsplit('.', 1)[-1].lower() if '.' in filepath else ''
+
+            check_cmd = None
+            error_keywords = []
+
+            if ext == 'js':
+                check_cmd = f'node --check "{filepath}" 2>&1'
+                error_keywords = ['SyntaxError', 'Error:', 'Unexpected']
+            elif ext == 'py':
+                check_cmd = f'python3 -m py_compile "{filepath}" 2>&1'
+                error_keywords = ['SyntaxError', 'Error', 'Invalid']
+            elif ext == 'php':
+                check_cmd = f'php -l "{filepath}" 2>&1'
+                error_keywords = ['Parse error', 'syntax error', 'Fatal error']
+            elif ext == 'json':
+                # Skip package-lock.json (too large) and meta files
+                basename = filepath.rsplit('/', 1)[-1] if '/' in filepath else filepath
+                if basename in ('package-lock.json',):
+                    continue
+                check_cmd = (
+                    f'python3 -c "import json; json.load(open(\'{filepath}\'))" 2>&1'
+                )
+                error_keywords = ['Error', 'json.decoder', 'Expecting']
+            elif ext == 'rb':
+                check_cmd = f'ruby -c "{filepath}" 2>&1'
+                error_keywords = ['SyntaxError', 'syntax error']
+
+            if not check_cmd:
+                continue
+
+            result = self.sandbox.execute_bash(check_cmd, timeout=10)
+            result = result.strip()
+
+            # Check if the output indicates an error
+            has_error = any(kw.lower() in result.lower() for kw in error_keywords)
+
+            # For node --check: empty output or "ok" means success
+            # For python py_compile: empty output means success
+            # For php -l: "No syntax errors" means success
+            if ext == 'php' and 'no syntax errors' in result.lower():
+                has_error = False
+            if ext == 'rb' and result.strip().startswith('Syntax OK'):
+                has_error = False
+
+            if has_error:
+                # Clean up the filepath for display (show relative to /workspace)
+                display_path = filepath.replace('/workspace/', '')
+                # Truncate long error messages
+                error_msg = result[:300] if len(result) > 300 else result
+                errors.append(f"{display_path}: {error_msg}")
+                logger.warning(f"[Agent] Syntax error in {display_path}: {error_msg[:100]}")
+
+        if errors:
+            logger.warning(f"[Agent] Syntax gate found {len(errors)} error(s)")
+        else:
+            logger.info("[Agent] Syntax gate: all files passed")
+
+        return errors
+
     def _update_checkpoint(self, tool_name: str, args: dict, output: str):
         """Update the milestone checkpoint from tool results."""
         is_error = output.lstrip().upper().startswith("ERROR")
@@ -658,6 +780,9 @@ class ReActAgent:
             content_val = args.get("content", "")
             if path:
                 self.checkpoint.record_file(path, content_val)
+            # Any file change resets syntax validation — must re-check
+            if not is_error:
+                self.checkpoint.syntax_validated = False
             # A successful patch resets docker_built so agent must rebuild
             if tool_name == "patch_file" and not is_error:
                 self.checkpoint.docker_built = False

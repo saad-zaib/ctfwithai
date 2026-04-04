@@ -237,9 +237,10 @@ class Orchestrator:
             }
 
         finally:
-            # Keep sandbox running so the lab containers stay up
-            # Only clean up the sandbox container, not the workspace
-            pass
+            # We now run labs on the backend server, so we can clean up the
+            # local Docker sandbox on the engine server immediately to save resources.
+            logger.info(f"[Orchestrator] Cleaning up docker sandbox for {lab_id}")
+            sandbox.cleanup()
 
     def _clean_workspace(self, workspace_dir: Path):
         """Wipe generated files for a fresh retry, preserving meta/logs."""

@@ -183,6 +183,48 @@ def _repair_json(raw: str) -> str:
     return repaired
 
 
+def _fallback_extract_write_args(raw_args: str) -> dict:
+    """
+    Last-resort extraction for write_file/append_file args from malformed JSON.
+    Uses regex to pull 'path' and 'content' when json.loads fails due to
+    complex HTML/CSS content with broken quote escaping.
+    """
+    result = {}
+    # 1. Extract path — always a short, simple filename string
+    path_m = re.search(r'"[Pp]ath"\s*:\s*"([^"]*)"', raw_args)
+    if not path_m:
+        return {}
+    result["path"] = path_m.group(1)
+
+    # 2. Extract content — everything after "content": " to end of args
+    content_m = re.search(r'"[Cc]ontent"\s*:\s*"', raw_args)
+    if not content_m:
+        return {}
+
+    raw_value = raw_args[content_m.end():]
+    raw_value = raw_value.rstrip()
+    # Strip trailing JSON object syntax: "}
+    if raw_value.endswith('"}'):
+        raw_value = raw_value[:-2]
+    elif raw_value.endswith('"'):
+        raw_value = raw_value[:-1]
+    # Also handle case where just } remains (truncated string)
+    while raw_value.endswith('}') and raw_value.count('}') > raw_value.count('{'):
+        raw_value = raw_value[:-1].rstrip()
+
+    # 3. Unescape JSON string escaping
+    content = (raw_value
+               .replace('\\n', '\n')
+               .replace('\\t', '\t')
+               .replace('\\r', '\r')
+               .replace('\\"', '"')
+               .replace("\\'", "'"))
+    result["content"] = content
+
+    logger.info(f"[Tools] Regex fallback extracted write_file args: path='{result['path']}', content_len={len(content)}")
+    return result
+
+
 _TOOL_PARAM_NAMES: dict[str, list[str]] = {
     "write_file":       ["path", "content"],
     "read_file":        ["path"],
@@ -399,7 +441,11 @@ def parse_tool_call(text: str) -> tuple[str | None, dict]:
                     args = json.loads(_repair_json(raw_args))
                     logger.info(f"[Tools] JSON repaired for tool '{tool_name}'")
                 except json.JSONDecodeError:
-                    logger.warning(f"[Tools] JSON parse failed for tool '{tool_name}'. Raw: {raw_args[:200]}")
+                    # Last resort: regex fallback for write_file/append_file
+                    if tool_name in ("write_file", "append_file"):
+                        args = _fallback_extract_write_args(raw_args)
+                    if not args:
+                        logger.warning(f"[Tools] JSON parse failed for tool '{tool_name}'. Raw: {raw_args[:200]}")
         else:
             xml_pairs = re.findall(r"<(\w+)>(.*?)</\1>", raw_args, re.DOTALL)
             if xml_pairs:
@@ -445,8 +491,12 @@ def parse_all_tool_calls(text: str) -> list[tuple[str, dict]]:
                     args = json.loads(_repair_json(raw_args))
                     logger.info(f"[Tools] JSON repaired for tool '{tool_name}' in batch parse")
                 except json.JSONDecodeError:
-                    logger.warning(f"[Tools] JSON parse failed for '{tool_name}': {raw_args[:200]}")
-                    args = {}
+                    # Last resort: regex fallback for write_file/append_file
+                    if tool_name in ("write_file", "append_file"):
+                        args = _fallback_extract_write_args(raw_args)
+                    if not args:
+                        logger.warning(f"[Tools] JSON parse failed for '{tool_name}': {raw_args[:200]}")
+                        args = {}
 
         # 3. Fix double-escaped newlines in write_file/patch_file content
         if tool_name in ("write_file", "patch_file"):
@@ -484,8 +534,10 @@ def execute_tool(tool_name: str, args: dict, sandbox=None) -> str:
             args = {**args, "sandbox": sandbox}
 
     valid_params  = set(inspect.signature(fn).parameters.keys())
-    filtered_args = {k: v for k, v in args.items() if k in valid_params}
-    dropped       = set(args.keys()) - set(filtered_args.keys())
+    # Normalize arg key casing (e.g. Path→path, Content→content)
+    normalized_args = {k.lower(): v for k, v in args.items()}
+    filtered_args = {k: v for k, v in normalized_args.items() if k in valid_params}
+    dropped       = set(normalized_args.keys()) - set(filtered_args.keys())
     if dropped:
         logger.warning(f"[Tools] Dropped unknown args for '{tool_name}': {dropped}")
 

@@ -50,6 +50,39 @@ CREATIVE VULNERABILITY MODE:
 - Mark the vulnerable line with: // VULNERABLE: <vuln_type> (or # for Python)
 </vulnerability_generation>
 
+<ui_requirements>
+MANDATORY WEB UI:
+You are building WEB vulnerabilities — users interact through a BROWSER, not curl/API tools.
+Every lab MUST serve HTML pages that a user can see and interact with in a browser.
+
+MINIMUM UI REQUIREMENTS:
+1. GET / MUST return an HTML page (login form, search page, upload form, etc. — depends on vuln type)
+2. All user-facing endpoints MUST return HTML with inline <style> for basic styling
+3. Include HTML forms for all user input (login, search, file upload, etc.)
+4. After successful actions (login, etc.), show a result page (dashboard, profile, search results)
+5. Use inline CSS: centered container, basic font, styled form inputs and buttons
+
+QUICK IMPLEMENTATION PATTERNS:
+- Node.js/Express: use res.send(`<html>...</html>`) with template literals, or EJS templates
+- Python/Flask: use render_template_string() with inline HTML
+- PHP: mix HTML directly in PHP files
+
+EXAMPLE — minimal styled login page (adapt to your vuln type):
+  res.send(`<!DOCTYPE html><html><head><style>
+    body{font-family:sans-serif;display:flex;justify-content:center;align-items:center;min-height:100vh;background:#1a1a2e;color:#fff;margin:0}
+    .card{background:#16213e;padding:2rem;border-radius:8px;width:320px}
+    input{width:100%;padding:8px;margin:8px 0;box-sizing:border-box;border-radius:4px;border:1px solid #333;background:#0f3460;color:#fff}
+    button{width:100%;padding:10px;background:#e94560;color:#fff;border:none;border-radius:4px;cursor:pointer}
+  </style></head><body><div class="card"><h2>Login</h2>
+    <form method="POST" action="/login">
+      <input name="username" placeholder="Username">
+      <input name="password" type="password" placeholder="Password">
+      <button type="submit">Sign In</button>
+    </form></div></body></html>`);
+
+DO NOT create API-only backends that return JSON. Every user-facing page MUST return HTML.
+</ui_requirements>
+
 <tool_usage>
 TOOL CALL FORMAT — output exactly ONE tool call per response:
 <tool>tool_name</tool>

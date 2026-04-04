@@ -74,13 +74,23 @@ def _run_compose(cmd: list[str], cwd: str) -> str:
     resolved_cwd = _resolve(cwd)          # ADD THIS LINE
     if resolved_cwd.is_file():
         resolved_cwd = resolved_cwd.parent
+    import os
+    env = os.environ.copy()
+    env["BUILDKIT_PROGRESS"] = "plain"
+    
     # Try v2 first, fall back to v1
     for binary in [["docker", "compose"], ["docker-compose"]]:
         try:
+            current_cmd = list(cmd)
+            # Inject --progress=plain for Compose V2 to bypass TTY truncating bugs
+            if binary == ["docker", "compose"]:
+                current_cmd = ["--progress=plain"] + current_cmd
+                
             result = subprocess.run(
-                binary + cmd,
+                binary + current_cmd,
                 cwd=str(resolved_cwd),
                 capture_output=True, text=True, timeout=120,
+                env=env
             )
             if result.returncode != 0 and "unknown command" in result.stderr:
                 continue  # try next binary

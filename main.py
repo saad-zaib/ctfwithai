@@ -16,6 +16,7 @@ import logging
 import asyncio
 import uuid
 import zipfile
+import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
@@ -25,6 +26,7 @@ from fastapi import FastAPI, HTTPException, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
+
 
 from config import ENGINE_HOST, ENGINE_PORT, WORKSPACE_DIR, VALIDATOR_ENABLED
 from orchestrator import Orchestrator
@@ -315,7 +317,7 @@ def list_jobs():
 
 
 @app.get("/workspace/{lab_id}/download")
-def download_lab_workspace(lab_id: str):
+def download_lab_workspace(lab_id: str, background_tasks: BackgroundTasks):
     """
     Download the generated lab workspace as a zip file.
 
@@ -324,6 +326,7 @@ def download_lab_workspace(lab_id: str):
     it can start Docker containers locally.
 
     Returns a streaming zip of WORKSPACE_DIR/{lab_id}/
+    Then safely deletes the local workspace on the engine server to save disk space.
     """
     lab_path = Path(WORKSPACE_DIR) / lab_id
     if not lab_path.exists() or not lab_path.is_dir():
@@ -343,11 +346,16 @@ def download_lab_workspace(lab_id: str):
         yield buf.read()
 
     logger.info(f"[Download] Streaming workspace zip for lab {lab_id}")
+    
+    # Clean up the workspace directory AFTER the download successfully finishes
+    background_tasks.add_task(shutil.rmtree, lab_path, ignore_errors=True)
+    
     return StreamingResponse(
         _zip_stream(),
         media_type="application/zip",
         headers={"Content-Disposition": f"attachment; filename={lab_id}.zip"},
     )
+
 
 
 
@@ -382,3 +390,4 @@ if __name__ == "__main__":
         reload=False,
         log_level="info",
     )
+    
