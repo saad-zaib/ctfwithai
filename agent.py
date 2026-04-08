@@ -88,7 +88,7 @@ PHASE_GOALS = {
         "2. docker_up(compose_file=\".\")     — start containers\n"
         "3. wait_for_service                  — wait for port\n"
         "4. docker_logs                       — check for errors/warnings\n"
-        "5. http_request to /login            — confirm endpoint responds\n"
+        "5. http_request to /                 — confirm service responds\n"
         "6. DONE\n"
         "If errors at any step: fix ONLY the broken file with patch_file, restart from step 1."
     ),
@@ -144,12 +144,20 @@ class Checkpoint:
                 lang_info += f"/{self.spec['framework']}"
         lines = [
             f"[CHECKPOINT — Phase: {self.phase.upper()}]",
-            f"Vuln: {self.spec.get('vuln_type', 'unknown')}{lang_info}",
-            f"Files: {', '.join(self.built[-10:]) or 'none yet'}"
-            + (f" (+{len(self.built)-10} more)" if len(self.built) > 10 else ""),
-            f"Deploy: {deploy_status}",
-            f"Flag to embed: {flag}",
         ]
+        # Show vuln info (skill-based or generalist)
+        vuln_info = self.spec.get('vuln_type', '')
+        if not vuln_info and self.spec.get('context'):
+            ctx = self.spec['context']
+            summary = ctx.get('vuln_summary', '') or ctx.get('summary', '') or str(ctx)[:100]
+            vuln_info = f"custom: {summary[:80]}"
+        lines.append(f"Vuln: {vuln_info or 'unknown'}{lang_info}")
+        lines.append(
+            f"Files: {', '.join(self.built[-10:]) or 'none yet'}"
+            + (f" (+{len(self.built)-10} more)" if len(self.built) > 10 else "")
+        )
+        lines.append(f"Deploy: {deploy_status}")
+        lines.append(f"Flag to embed: {flag}")
         if self.errors:
             lines.append(f"Recent errors: {'; '.join(self.errors[-2:])}")
         return "\n".join(lines)
@@ -262,11 +270,16 @@ def compact_for_phase(
             f"          - Errors found -> use write_file to FULLY REWRITE the broken file, then restart from STEP 2\n"
             f"          - IMPORTANT: Do NOT use patch_file repeatedly. If a file has errors, rewrite it entirely with write_file.\n"
             f"          - IGNORE all warnings (Docker version warnings, npm deprecation, etc.) — only act on actual ERRORS\n"
-            f"  STEP 6: http_request(url=\'http://localhost:{port}/login\', method=\'POST\')\n"
-            f"          -> Any HTTP response (even 401) confirms the service is alive\n"
+            f"  STEP 6: http_request(url=\'http://localhost:{port}/\', method=\'GET\')\n"
+            f"          -> Any HTTP response (even 404) confirms the service is alive\n"
+            f"          -> Do NOT rewrite your app to add missing endpoints. Just confirm the service responds.\n"
             f"  STEP 7: Call DONE\n\n"
             f"Do NOT skip any step. Do NOT attempt to exploit the vulnerability.\n"
-            f"Files ready: {', '.join(checkpoint.built)}"
+            f"Files ready: {', '.join(checkpoint.built)}\n"
+            + (f"\n⚠️ LAST ERROR (from previous phase): {checkpoint.errors[-1]}\n"
+               f"This error has likely been fixed already. Proceed to docker_build immediately to verify."
+               if checkpoint.errors else
+               f"\nNo previous errors. Proceed to docker_build immediately.")
         ),
     }
 
@@ -301,10 +314,11 @@ class ReActAgent:
         reporting_set_workspace(workspace)
         memory_set_spec(spec)
 
-        self.skill_content = load_skill(spec.get("vuln_type", ""))
+        self.skill_content = load_skill(spec.get("vuln_type", "")) if spec.get("vuln_type") else None
         self.system_prompt = render_system_prompt(spec, self.skill_content)
 
     def _initial_messages(self) -> list:
+        vuln_label = self.spec.get("vuln_type") or "the vulnerability described in the writeup context"
         research_goal = (
             PHASE_GOALS["research"] if not self.skill_content
             else "The skill blueprint above has all the info you need. Skip web_search and go directly to write_file."
@@ -315,7 +329,7 @@ class ReActAgent:
             {
                 "role": "user",
                 "content": (
-                    f"Build a CTF lab for '{self.spec.get('vuln_type')}'. "
+                    f"Build a CTF lab for '{vuln_label}'. "
                     f"The flag is: {self.flag}\n\n"
                     f"{research_goal}"
                 ),
@@ -331,6 +345,7 @@ class ReActAgent:
         last_tool_name:  str | None = None
         last_tool_error: str | None = None
         repeated_error_count = 0
+        consecutive_writes = 0
 
         # ── Chat history log for debugging ─────────────────────────────────
         chat_log_path = os.path.join(self.workspace, "chat_history.log")
@@ -518,8 +533,8 @@ class ReActAgent:
                     if not cp.http_confirmed:
                         missing.append(
                             "http_request not called yet — "
-                            f"call http_request(url=\"http://localhost:{cp.port}/login\", method=\"POST\") "
-                            f"to confirm the endpoint responds"
+                            f"call http_request(url=\"http://localhost:{cp.port}/\", method=\"GET\") "
+                            f"to confirm the service responds (any HTTP status is OK)"
                         )
                     if missing:
                         logger.warning(f"[Agent] DONE rejected — missing steps: {missing}")
@@ -560,6 +575,27 @@ class ReActAgent:
                         should_continue = True
                         break
 
+                # ── File Completeness Check for Build ─────────────────────────
+                if tool_name == "docker_build":
+                    missing = self._check_file_completeness()
+                    if missing:
+                        correction = (
+                            "⚠️ CRITICAL: These files are referenced but DO NOT EXIST:\n"
+                            + "\n".join(f"  - {m}" for m in missing)
+                            + "\n\nCreate each missing file with write_file NOW before building."
+                        )
+                        logger.warning(f"[Agent] File completeness check failed: {missing}")
+                        messages.append({"role": "user", "content": correction})
+                        
+                        last_tool_name = tool_name
+                        last_tool_error = correction
+                        repeated_error_count = 0
+                        
+                        # Stop execution of this tool and remaining tools
+                        _chat_log(f"[ITER {iteration}] docker_build BLOCKED — missing files: {missing}")
+                        should_continue = True
+                        break
+
                 # ── Execute tool ──────────────────────────────────────────────
                 logger.info(f"[Agent] Tool: {tool_name}({json.dumps(args)[:150]})")
                 raw_output = execute_tool(tool_name, args, sandbox=self.sandbox)
@@ -596,6 +632,23 @@ class ReActAgent:
                 self._update_checkpoint(tool_name, args, output)
                 self._detect_phase(tool_name, output)
 
+                # ── Stall detector: consecutive writes without building ───────
+                if tool_name in ("write_file", "append_file", "patch_file"):
+                    consecutive_writes += 1
+                    if consecutive_writes >= 3 and self.checkpoint.phase == AgentPhase.DEPLOY:
+                        stall_msg = (
+                            f"⚠️ STALL DETECTED: You have written files {consecutive_writes} times "
+                            f"without calling docker_build or docker_up.\n"
+                            f"STOP rewriting files. Your next call MUST be:\n"
+                            f"  docker_build(context_path=\".\")\n"
+                            f"If docker_build succeeds, then call docker_up(compose_file=\".\")."
+                        )
+                        messages.append({"role": "user", "content": stall_msg})
+                        logger.warning(f"[Agent] Stall detected: {consecutive_writes} consecutive writes in deploy phase")
+                        consecutive_writes = 0  # reset so it fires again if needed
+                elif tool_name in ("docker_build", "docker_up"):
+                    consecutive_writes = 0
+
                 # ── Feed observation back ─────────────────────────────────────
                 messages.append({"role": "user", "content": f"[Observation]\n{output}"})
                 _chat_log(f"[TOOL] {tool_name}({str(args)[:200]}) → {output[:500]}")
@@ -617,8 +670,9 @@ class ReActAgent:
                             "content": (
                                 "✅ Service is up! Complete these final steps:\n\n"
                                 f"STEP 1: docker_logs(container='<name>', tail=50)\n"
-                                f"STEP 2: http_request(url=\"http://localhost:{assigned}/login\", method=\"POST\")\n"
-                                "STEP 3: DONE"
+                                f"STEP 2: http_request(url=\"http://localhost:{assigned}/\", method=\"GET\")\n"
+                                "STEP 3: DONE\n\n"
+                                "IMPORTANT: Do NOT rewrite any files at this point. Just verify and call DONE."
                             ),
                         })
                     elif "TIMEOUT" in output:
@@ -668,11 +722,12 @@ class ReActAgent:
         source_extensions = {
             ".js", ".py", ".sql", ".json", ".ts",
             ".rb", ".go", ".php", ".env", ".txt",
+            ".yml", ".yaml", ".sh"
         }
         try:
             workspace = Path(self.workspace)
             for f in workspace.rglob("*"):
-                if f.is_file() and f.suffix in source_extensions:
+                if f.is_file() and (f.suffix in source_extensions or f.name == "Dockerfile"):
                     try:
                         content = f.read_text(encoding="utf-8", errors="ignore")
                         if self.flag in content:
@@ -682,6 +737,52 @@ class ReActAgent:
         except Exception:
             pass
         return False
+
+    def _check_file_completeness(self) -> list[str]:
+        """Check all referenced files exist. Returns list of missing paths."""
+        missing = []
+        ws = Path(self.workspace)
+        
+        # 1. Dockerfile COPY sources
+        dockerfile = ws / "Dockerfile"
+        if dockerfile.exists():
+            for line in dockerfile.read_text(encoding="utf-8", errors="ignore").splitlines():
+                stripped = line.strip()
+                if stripped.startswith("COPY") and not stripped.startswith("#"):
+                    parts = stripped.split()
+                    if len(parts) >= 2:
+                        src = parts[1]
+                        if src not in (".", "./") and not (ws / src).exists():
+                            missing.append(f"Dockerfile COPY: {src}")
+        
+        # 2. package.json file: dependencies
+        pkg = ws / "package.json"
+        if pkg.exists():
+            try:
+                data = json.loads(pkg.read_text(encoding="utf-8", errors="ignore"))
+                for dep, ver in data.get("dependencies", {}).items():
+                    if isinstance(ver, str) and ver.startswith("file:"):
+                        dep_path = ver.replace("file:", "").lstrip("./")
+                        dep_dir = ws / dep_path
+                        if not dep_dir.exists():
+                            missing.append(f"dependency dir: {dep_path}/")
+                        else:
+                            dep_pkg = dep_dir / "package.json"
+                            if dep_pkg.exists():
+                                dp = json.loads(dep_pkg.read_text(encoding="utf-8", errors="ignore"))
+                                main = dp.get("main", "index.js")
+                                if not (dep_dir / main).exists():
+                                    missing.append(f"dependency main: {dep_path}/{main}")
+                                # Check postinstall script target
+                                ps = dp.get("scripts", {}).get("postinstall", "")
+                                if ps.startswith("node "):
+                                    script = ps.replace("node ", "").strip()
+                                    if not (dep_dir / script).exists():
+                                        missing.append(f"postinstall script: {dep_path}/{script}")
+            except Exception:
+                pass
+        
+        return missing
 
     def _run_syntax_gate(self) -> list[str]:
         """
@@ -783,12 +884,20 @@ class ReActAgent:
             # Any file change resets syntax validation — must re-check
             if not is_error:
                 self.checkpoint.syntax_validated = False
-            # A successful patch resets docker_built so agent must rebuild
-            if tool_name == "patch_file" and not is_error:
+            # Bug 4 fix: any successful file write after deployment means the
+            # running container has stale code — force a rebuild/restart cycle
+            if not is_error and self.checkpoint.docker_upped:
                 self.checkpoint.docker_built = False
                 self.checkpoint.docker_upped = False
                 self.checkpoint.logs_checked = False
                 self.checkpoint.http_confirmed = False
+                logger.info(
+                    f"[Agent] File written after deploy — resetting docker flags "
+                    f"(container has stale code, rebuild required)"
+                )
+            elif tool_name == "patch_file" and not is_error:
+                # Even if not deployed yet, patch resets build state
+                self.checkpoint.docker_built = False
 
         elif tool_name == "docker_build":
             if not is_error:
@@ -810,6 +919,7 @@ class ReActAgent:
                 self.checkpoint.record_deployment(
                     port=self.spec.get("assigned_port", 3000)
                 )
+                self.checkpoint.http_confirmed = True
 
         elif tool_name == "docker_logs":
             # Mark logs as checked regardless of content — agent decides what to do

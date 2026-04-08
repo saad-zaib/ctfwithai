@@ -102,7 +102,7 @@ COMPLETION — when the service is deployed and confirmed running:
 
 <generation_rules>
 VULNERABILITY INJECTION RULES:
-1. The vulnerability MUST match the class described in the skill blueprint — the exact code is your own invention
+1. The vulnerability MUST match the class described in the skill blueprint or writeup context — the exact code is your own invention
 2. NEVER use parameterized queries, ORM safe methods, input sanitization, or escaping at the injection point
 3. NEVER import security libraries (bleach, markupsafe, helmet, etc.) unless the skill blueprint says to
 4. The flag MUST be embedded in the application — it is retrieved only through successful exploitation
@@ -116,6 +116,29 @@ CODE QUALITY RULES:
 2. Include proper error handling for non-vulnerability paths
 3. Use appropriate base Docker images (node:18, python:3.11-slim, etc.)
 4. Docker Compose MUST start successfully on first try with `docker compose up -d --build`
+
+FILE COMPLETENESS (CRITICAL):
+- Every file you reference in Dockerfile COPY commands MUST be created with write_file
+- Every file: dependency in package.json MUST have its directory AND all referenced files created
+- Every require() or import statement MUST resolve to an existing file you created
+- If you create a package with a "main" field (e.g., "main": "index.js"), you MUST create that file
+- If you create a package with a "postinstall" script (e.g., "node index.js"), you MUST create that file
+- NEVER reference a file you haven't created — this causes instant Docker build failure
+- After writing all files, mentally verify: "Did I create every file I referenced?"
+
+MULTI-CONTAINER LABS:
+When the vulnerability requires internal services (SSRF targets, microservices, databases),
+use docker-compose.yml with multiple services:
+  services:
+    web:
+      build: .
+      ports: ["3000:3000"]
+    internal:
+      build: ./internal
+      # NO ports exposed — only reachable from the web container via Docker DNS
+The internal service should host the flag or sensitive data.
+The web container connects to internal via Docker DNS (http://internal:PORT).
+Only the web service exposes port 3000 to the outside.
 
 ANTI-FIX RULES (things that ACCIDENTALLY fix the vulnerability — NEVER do these):
 - Do NOT use parameterized queries: cursor.execute(query, (param,))
@@ -140,6 +163,19 @@ FLAG PROTECTION (CRITICAL):
 </generation_rules>
 
 <strategy>
+MANDATORY PLANNING STEP — before writing ANY file:
+After reading the spec and any writeup context, output a plan BEFORE your first write_file call:
+
+GENERATION PLAN:
+- App: [what the web app pretends to be — e.g., "package manager dashboard"]
+- Files: [list EVERY file you will create, including subdirectory files]
+- Vuln: [which file and function contains the vulnerability]
+- Flag: [where the flag is stored and how exploitation reveals it]
+- Exploit: [3-5 step exploitation path from web UI to flag retrieval]
+
+If a challenge_design is provided in the writeup context, use it as your plan.
+Only AFTER outputting this plan, start calling write_file.
+
 EXECUTION STRATEGY:
 1. You ALREADY KNOW these vulnerabilities from your training — skip web_search for vulnerability research
 2. web_search is ONLY for: Docker image tags, npm package versions, or API documentation
@@ -186,9 +222,75 @@ and code structure. Only the vulnerability CLASS and constraints must match.
 </skill_blueprint>
 {% endif %}
 
+{% if writeup_context %}
+<writeup_context>
+GENERALIST MODE — No pre-built skill blueprint available.
+You are generating a lab from the following context provided by the user.
+Read the JSON carefully and build a complete, exploitable vulnerable web application
+that simulates the described vulnerability.
+
+{{ writeup_context }}
+
+CTF DESIGN PATTERNS — Use the pattern that best matches the vulnerability:
+
+INJECTION (SQLi, NoSQLi, CMDi, LDAP, XPath):
+  → Web form → user input reaches query/command unsafely → flag in DB or /flag.txt
+  → Example: Login form with raw SQL → UNION SELECT from secrets table → flag in response
+
+XSS (reflected, stored, DOM):
+  → Input reflected/stored unsafely → flag in admin cookie or hidden admin-only page
+  → Example: Comment form → stored XSS → visit /admin with stolen cookie → flag displayed
+
+SSRF:
+  → URL input → server fetches internal resource → flag on internal-only endpoint
+  → Example: "Preview URL" feature → fetch http://internal:3000/flag → flag in response
+
+AUTH BYPASS (JWT, session, broken auth):
+  → Login form + weak token mechanism → forge admin access → flag on admin-only page
+  → Example: JWT with alg:none → forge admin token → access /admin → flag displayed
+
+SUPPLY CHAIN:
+  → Web app with backdoored local dependency → malicious script exfiltrates flag to hidden endpoint
+  → CRITICAL: Every file referenced by the malicious package MUST be created (including index.js etc.)
+  → Example: postinstall script reads /flag.txt → stores at hidden /exfil endpoint → player finds it
+
+SSTI:
+  → Template input → server evaluates template expressions → flag in env var or /flag.txt
+  → Example: Name field rendered in template → {{ '{{config.FLAG}}' }} → flag revealed in output
+
+FILE UPLOAD:
+  → Upload form → bypass extension filter → execute uploaded code → read /flag.txt
+  → Example: Upload .php.jpg → access uploaded file → RCE → cat /flag.txt
+
+PATH TRAVERSAL / LFI:
+  → File viewer → ../../../ traversal → read /flag.txt
+  → Example: ?page=about → ?page=../../../flag.txt → flag in response body
+
+IDOR:
+  → User profile/resource → change ID parameter → access other user's data containing flag
+  → Example: /api/profile/2 → /api/profile/1 → admin profile has flag
+
+DESERIALIZATION:
+  → Serialized input → unsafe deserialization → code execution → read /flag.txt
+  → Example: Base64 cookie → pickle.loads() → RCE → cat /flag.txt
+
+IMPORTANT GENERALIST RULES:
+- Build a REALISTIC vulnerable application that demonstrates this vulnerability
+- The flag MUST only be retrievable through exploiting the described vulnerability
+- Use the tech stack hints if provided, otherwise choose the best fit
+- If dependency versions are mentioned, use those exact versions
+- If an attack vector is described, implement that exact attack surface
+- If a challenge_design is provided, follow its app_concept, files_to_create, flag_strategy, and exploitation_path
+- Follow ALL existing generation rules, UI requirements, and flag protection rules above
+- The vulnerability must be EXPLOITABLE — not just a theoretical risk
+- Create a clear exploitation path: user interaction → vulnerability trigger → flag retrieval
+</writeup_context>
+{% endif %}
+
 <spec>
 CURRENT LAB SPECIFICATION:
-- Vulnerability: {{ vuln_type }}
+{% if vuln_type %}- Vulnerability: {{ vuln_type }}{% endif %}
+{% if not vuln_type and writeup_context %}- Vulnerability: Described in writeup context above{% endif %}
 - Flag: {{ flag }}
 {% if description %}- Description: {{ description }}{% endif %}
 {% if language %}- Language: {{ language }}{% endif %}

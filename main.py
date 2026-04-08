@@ -17,6 +17,8 @@ import asyncio
 import uuid
 import zipfile
 import shutil
+import threading
+from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
@@ -25,7 +27,7 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 
 from config import ENGINE_HOST, ENGINE_PORT, WORKSPACE_DIR, VALIDATOR_ENABLED
@@ -66,6 +68,13 @@ for noisy_logger in ("httpcore", "httpx", "httpcore.connection", "httpcore.http1
 # Key: job_id → Value: {"status": "pending/running/done/failed", "result": {...}}
 jobs: dict = {}
 
+# ── Generation serialization lock ──
+# The Qwen LLM can only serve one generation at a time without context
+# contamination. This lock ensures jobs execute sequentially, with
+# later jobs queued until the current one finishes.
+_generation_lock = threading.Lock()
+_generation_queue: deque = deque()  # track queue order for status reporting
+
 orchestrator = Orchestrator()
 registry = RegisterLabTool()
 
@@ -94,7 +103,7 @@ app = FastAPI(
         "1. Research\n2. Build\n3. Deploy\n"
         "4. Validate (White-box pentest)"
     ),
-    version="2.0.0",
+    version="3.0.0",
     lifespan=lifespan,
 )
 
@@ -110,20 +119,25 @@ app.add_middleware(
 
 class LabSpec(BaseModel):
     """
-    The spec your Phase 2 LLM produces.
-    Send this to POST /generate.
+    The spec sent to POST /generate.
+
+    Two modes:
+      1. Skill-based:    vuln_type is set → loads a skill blueprint
+      2. Generalist:     context is set   → injects writeup context into AI prompt
+
+    At least one of vuln_type or context must be provided.
     """
-    # Required
-    vuln_type: str           # e.g., "sqli_union", "xss_reflected", "cmdi", "ssrf"
-    difficulty: str = "medium"  # Accepted but NOT passed to AI — stored in metadata only
-    flag: str                # e.g., "CTF{your_flag_here}"
+    # ── Core (vuln_type is now optional for generalist mode) ──
+    vuln_type: Optional[str] = None     # e.g., "sqli_union", "xss_reflected"
+    difficulty: str = "medium"
+    flag: str                           # e.g., "CTF{your_flag_here}"
     solution_payload: Optional[str] = None
 
-    # Language / Framework selection (optional — defaults to best-fit)
+    # ── Language / Framework (optional — defaults to best-fit) ──
     language: Optional[str] = None       # "python", "javascript", "php", etc.
     framework: Optional[str] = None      # "flask", "express", "fastapi", etc.
 
-    # Optional but recommended
+    # ── Optional metadata ──
     title: Optional[str] = None
     description: Optional[str] = None
     category: Optional[str] = "web"
@@ -131,8 +145,24 @@ class LabSpec(BaseModel):
     learning_objectives: Optional[list] = None
     user_id: Optional[str] = "anonymous"
 
-    # Auto-assigned
+    # ── Auto-assigned ──
     lab_id: Optional[str] = None
+
+    # ── NEW: Opaque generalist context blob ──
+    # AI 1 packs all extracted info here (vuln_summary, attack_vector,
+    # tech_stack, source_content, etc.). The engine doesn't care about
+    # key names — it serializes the entire dict and injects it into
+    # the AI 2 system prompt as-is.
+    context: Optional[dict] = None
+
+    @model_validator(mode="after")
+    def require_vuln_or_context(self):
+        if not self.vuln_type and not self.context:
+            raise ValueError(
+                "Must provide either 'vuln_type' (for skill-based generation) "
+                "or 'context' (for generalist generation)"
+            )
+        return self
 
 
 class FlagSubmission(BaseModel):
@@ -361,23 +391,49 @@ def download_lab_workspace(lab_id: str, background_tasks: BackgroundTasks):
 
 # ── Background task ──
 
-async def _run_generation(job_id: str, spec: dict):
-    """Runs in background — calls orchestrator and updates job status"""
-    jobs[job_id]["status"] = "running"
-    try:
-        result = await asyncio.get_event_loop().run_in_executor(
-            None,
-            lambda: orchestrator.generate_lab(
+def _run_generation_sync(job_id: str, spec: dict):
+    """
+    Synchronous generation wrapped with the serialization lock.
+    Only one generation runs at a time — subsequent jobs wait in queue.
+    This prevents LLM context contamination when multiple labs are
+    requested simultaneously.
+    """
+    _generation_queue.append(job_id)
+    queue_pos = len(_generation_queue)
+    if queue_pos > 1:
+        logger.info(
+            f"Job {job_id} queued at position {queue_pos}. "
+            f"Waiting for {queue_pos - 1} job(s) to complete..."
+        )
+        jobs[job_id]["status"] = "queued"
+        jobs[job_id]["queue_position"] = queue_pos
+
+    with _generation_lock:
+        # We now hold the lock — this job is actively running
+        if job_id in _generation_queue:
+            _generation_queue.remove(job_id)
+        jobs[job_id]["status"] = "running"
+        jobs[job_id]["queue_position"] = 0
+        logger.info(f"Job {job_id} acquired generation lock — starting now")
+
+        try:
+            result = orchestrator.generate_lab(
                 spec=spec,
                 user_id=spec.get("user_id", "anonymous"),
-            ),
-        )
-        jobs[job_id]["status"] = "done" if result["status"] == "success" else "failed"
-        jobs[job_id]["result"] = result
-    except Exception as e:
-        logger.error(f"Generation job {job_id} crashed: {e}", exc_info=True)
-        jobs[job_id]["status"] = "failed"
-        jobs[job_id]["result"] = {"error": str(e)}
+            )
+            jobs[job_id]["status"] = "done" if result["status"] == "success" else "failed"
+            jobs[job_id]["result"] = result
+        except Exception as e:
+            logger.error(f"Generation job {job_id} crashed: {e}", exc_info=True)
+            jobs[job_id]["status"] = "failed"
+            jobs[job_id]["result"] = {"error": str(e)}
+
+
+async def _run_generation(job_id: str, spec: dict):
+    """Async wrapper that delegates to the lock-protected sync function."""
+    await asyncio.get_event_loop().run_in_executor(
+        None, _run_generation_sync, job_id, spec,
+    )
 
 
 # ── Entry point ──

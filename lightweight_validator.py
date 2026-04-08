@@ -165,14 +165,41 @@ def _get_tool_descriptions() -> str:
 # ── System Prompt ────────────────────────────────────────────────────────────
 
 def _build_system_prompt(spec: dict, service_url: str) -> str:
-    vuln_type = spec.get("vuln_type", "unknown")
+    vuln_type = spec.get("vuln_type", "")
     flag = spec.get("flag", "")
     
-    try:
-        from skills import load_skill
-        skill_content = load_skill(vuln_type)
-    except Exception:
-        skill_content = "(Skill blueprint not found)"
+    # ── Determine vulnerability context ──
+    skill_content = None
+    context_block = ""
+    
+    if vuln_type:
+        # Skill-based mode: load blueprint
+        try:
+            from skills import load_skill
+            skill_content = load_skill(vuln_type)
+        except Exception:
+            skill_content = "(Skill blueprint not found)"
+    
+    if not vuln_type and spec.get("context"):
+        # Generalist mode: serialize context blob
+        import json as _json
+        ctx = spec["context"]
+        vuln_type = ctx.get("vuln_summary", "") or ctx.get("summary", "") or "custom vulnerability"
+        context_block = _json.dumps(ctx, indent=2, default=str)
+
+    # Build the vuln reference section
+    vuln_reference = ""
+    if skill_content:
+        vuln_reference = f"""== SKILL BLUEPRINT HIGHLIGHTS ==
+The lab was constructed based on these security constraints and patterns:
+{skill_content}"""
+    elif context_block:
+        vuln_reference = f"""== WRITEUP CONTEXT ==
+The lab was generated from the following user-provided context (generalist mode).
+Read this to understand what vulnerability was implemented:
+{context_block}"""
+    else:
+        vuln_reference = "== NO BLUEPRINT AVAILABLE ==\nAnalyze the source code to determine the vulnerability type."
 
     return f"""You are a WHITE-BOX VULNERABILITY VALIDATOR for a CTF lab machine.
 
@@ -183,9 +210,7 @@ Vulnerability type: {vuln_type}
 Expected flag: {flag}
 Live service URL: {service_url}
 
-== SKILL BLUEPRINT HIGHLIGHTS ==
-The lab was constructed based on these security constraints and patterns:
-{skill_content}
+{vuln_reference}
 
 == YOUR APPROACH ==
 1. FIRST: Use list_files to see all files in the lab workspace.
@@ -220,13 +245,21 @@ so variable names, endpoint paths, and code patterns will differ from standard e
 - NEVER loop or retry the same exploit. Each attempt must be DIFFERENT.
 
 == OUTPUT FORMAT ==
-For each step, output exactly:
+Output EXACTLY ONE tool call at a time. Wait for the result before calling the next tool.
+Format:
 <tool>tool_name</tool>
-<args>{{"param": "value"}}</args>
+<args>{{"arg_name": "arg_value"}}</args>
+
+Examples:
+<tool>read_file</tool>
+<args>{{"path": "app.py"}}</args>
+
+<tool>http_request</tool>
+<args>{{"url": "{service_url}/?name={{{{7*7}}}}", "method": "GET"}}</args>
 
 To finish:
 <tool>PASS</tool>
-<args>{{"summary": "Description of how the exploit worked"}}</args>
+<args>{{"summary": "Description of how the exploit worked and what flag was confirmed"}}</args>
 
 or:
 <tool>FAIL</tool>
@@ -239,7 +272,7 @@ or:
 # ── Tool Parser ──────────────────────────────────────────────────────────────
 
 def _parse_tool_call(text: str):
-    """Parse a single <tool>...</tool> <args>...</args> block from LLM output."""
+    """Parse the FIRST <tool>...</tool> <args>...</args> block from LLM output."""
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
 
     tool_match = re.search(r"<tool>\s*(.*?)\s*</tool>", text, re.DOTALL | re.IGNORECASE)
@@ -257,9 +290,7 @@ def _parse_tool_call(text: str):
             try:
                 args = json.loads(raw)
             except json.JSONDecodeError:
-                # Try to repair common issues
                 try:
-                    # Fix trailing garbage
                     last_brace = raw.rfind("}")
                     if last_brace != -1:
                         args = json.loads(raw[:last_brace + 1])
@@ -267,6 +298,47 @@ def _parse_tool_call(text: str):
                     logger.warning(f"[Validator] JSON parse failed: {raw[:200]}")
 
     return tool_name, args
+
+
+def _parse_all_tool_calls(text: str) -> list:
+    """
+    Parse ALL <tool>...</tool> <args>...</args> pairs from LLM output.
+    Returns a list of (tool_name, args) tuples in order.
+    """
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+
+    # Find all tool/args pairs by iterating through all matches
+    tool_pattern = re.compile(r"<tool>\s*(.*?)\s*</tool>", re.DOTALL | re.IGNORECASE)
+    args_pattern = re.compile(r"<args>\s*(.*?)\s*</args>", re.DOTALL | re.IGNORECASE)
+
+    tool_matches = list(tool_pattern.finditer(text))
+    args_matches = list(args_pattern.finditer(text))
+
+    results = []
+    for i, tool_match in enumerate(tool_matches):
+        tool_name = tool_match.group(1).strip().split("\n")[0].strip()
+        args = {}
+
+        # Find the args block that comes AFTER this tool tag
+        tool_end = tool_match.end()
+        for args_match in args_matches:
+            if args_match.start() >= tool_end:
+                raw = args_match.group(1).strip()
+                if raw.startswith("{"):
+                    try:
+                        args = json.loads(raw)
+                    except json.JSONDecodeError:
+                        try:
+                            last_brace = raw.rfind("}")
+                            if last_brace != -1:
+                                args = json.loads(raw[:last_brace + 1])
+                        except json.JSONDecodeError:
+                            logger.warning(f"[Validator] JSON parse failed for '{tool_name}': {raw[:200]}")
+                break  # only use the FIRST args block after this tool tag
+
+        results.append((tool_name, args))
+
+    return results
 
 
 # ── Tool Executor ────────────────────────────────────────────────────────────
@@ -277,9 +349,10 @@ def _execute_tool(tool_name: str, args: dict, workspace_dir: str, service_url: s
         return _tool_list_files(workspace_dir, args.get("path", "."))
 
     elif tool_name == "read_file":
-        path = args.get("path", "")
+        # Accept both "path" and "param" (LLM sometimes confuses arg names)
+        path = args.get("path", "") or args.get("param", "") or args.get("file", "")
         if not path:
-            return "ERROR: 'path' argument is required."
+            return "ERROR: 'path' argument is required. Usage: read_file({\"path\": \"app.py\"})"
         return _tool_read_file(workspace_dir, path)
 
     elif tool_name == "http_request":
@@ -496,6 +569,8 @@ class LightweightValidator:
         ]
 
         exploit_attempts = 0
+        # Track outputs from tool calls ONLY — used for accurate flag detection
+        tool_outputs: list[str] = []
 
         for iteration in range(1, MAX_VALIDATOR_ITERATIONS + 1):
             # Wall-clock timeout check
@@ -524,7 +599,7 @@ class LightweightValidator:
 
             if not response:
                 logger.warning("[Validator] Empty LLM response")
-                messages.append({"role": "user", "content": "No response. Please output a <tool> block."})
+                messages.append({"role": "user", "content": "No response. Please output ONE <tool> block."})
                 continue
 
             # Clean think blocks
@@ -532,27 +607,60 @@ class LightweightValidator:
             messages.append({"role": "assistant", "content": clean[:4000]})
             self.debug_logger.log_llm("assistant", clean[:2000])
 
-            # Parse tool call
-            tool_name, args = _parse_tool_call(clean)
+            # ── Parse ALL tool calls in this response ─────────────────────
+            # We execute them ONE BY ONE so the LLM gets feedback between each.
+            # However, we only process the FIRST non-terminal tool to keep
+            # the ReAct loop tight. If the LLM sends PASS/FAIL in a batch,
+            # we respect the first terminal signal found.
+            all_calls = _parse_all_tool_calls(clean)
 
-            if not tool_name:
+            if not all_calls:
                 logger.warning(f"[Validator] No tool call in iteration {iteration}")
-                messages.append({"role": "user", "content": "Please output a tool call using <tool></tool> and <args></args>."})
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        "Please output ONE tool call at a time using <tool></tool> and <args></args>.\n"
+                        "Example: <tool>read_file</tool><args>{\"path\": \"app.py\"}</args>"
+                    ),
+                })
                 continue
 
-            # ── Terminal signals ──────────────────────────────────────────
-            if tool_name.upper() == "PASS":
-                summary = args.get("summary", "Vulnerability confirmed.")
-                logger.info(f"[Validator] ✅ PASS — {summary}")
-                found_flag = self.flag in str(messages)  # check if flag appeared anywhere
-                self.debug_logger.log_result(True, found_flag, time.time() - start, summary)
-                return self._result(start, True, found_flag, "passed", summary)
+            logger.info(f"[Validator] LLM emitted {len(all_calls)} tool call(s): "
+                        f"{[c[0] for c in all_calls]}")
 
-            if tool_name.upper() == "FAIL":
-                reason = args.get("reason", "Vulnerability could not be confirmed.")
-                logger.info(f"[Validator] ❌ FAIL — {reason}")
-                self.debug_logger.log_result(False, False, time.time() - start, reason)
-                return self._result(start, False, False, "failed", reason)
+            # Check for terminal signals anywhere in the batch first
+            for tool_name, args in all_calls:
+                if tool_name.upper() == "PASS":
+                    summary = args.get("summary", "Vulnerability confirmed.")
+                    logger.info(f"[Validator] ✅ PASS — {summary}")
+                    # Bug 3 fix: only check tool OUTPUTS for flag presence,
+                    # not the full messages list (which contains system prompt with flag)
+                    found_flag = any(self.flag in o for o in tool_outputs)
+                    self.debug_logger.log_result(True, found_flag, time.time() - start, summary)
+                    return self._result(start, True, found_flag, "passed", summary)
+
+                if tool_name.upper() == "FAIL":
+                    reason = args.get("reason", "Vulnerability could not be confirmed.")
+                    logger.info(f"[Validator] ❌ FAIL — {reason}")
+                    self.debug_logger.log_result(False, False, time.time() - start, reason)
+                    return self._result(start, False, False, "failed", reason)
+
+            # Execute only the FIRST non-terminal tool call
+            # (keep ReAct tight: one action → one observation)
+            tool_name, args = all_calls[0]
+
+            if len(all_calls) > 1:
+                skipped = [c[0] for c in all_calls[1:]]
+                logger.info(f"[Validator] Batch of {len(all_calls)} tools — executing only '{tool_name}', "
+                            f"deferring: {skipped}")
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        f"⚠️ You output {len(all_calls)} tool calls at once. "
+                        f"Only '{tool_name}' was executed. "
+                        f"Output ONE tool at a time and wait for the result before proceeding."
+                    ),
+                })
 
             # ── Track exploit attempts ────────────────────────────────────
             is_exploit = tool_name in ("http_request", "run_exploit_script")
@@ -573,6 +681,9 @@ class LightweightValidator:
 
             # ── Execute tool ──────────────────────────────────────────────
             output = _execute_tool(tool_name, args, self.workspace_dir, self.service_url)
+
+            # Track ALL tool outputs for accurate flag detection (Bug 3 fix)
+            tool_outputs.append(output)
 
             # Truncate for context
             truncated = output[:2000] if len(output) > 2000 else output
