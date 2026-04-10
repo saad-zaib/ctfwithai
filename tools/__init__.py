@@ -551,7 +551,12 @@ def execute_tool(tool_name: str, args: dict, sandbox=None) -> str:
 
 
 def truncate_output(tool_name: str, output: str) -> str:
-    """Error-aware output truncation."""
+    """Error-aware output truncation.
+
+    For errors: uses smart_truncate to keep start (what ran),
+    end (final failure), and any middle lines with 'error'.
+    For success: keeps head + tail within per-tool limits.
+    """
     ERROR_LIMIT = 4000
 
     limits = {
@@ -573,9 +578,9 @@ def truncate_output(tool_name: str, output: str) -> str:
 
     is_error = output.lstrip().upper().startswith("ERROR")
     if is_error:
-        if len(output) > ERROR_LIMIT:
-            return output[:ERROR_LIMIT] + f"\n...[truncated — showing first {ERROR_LIMIT} of {len(output)} chars]"
-        return output
+        # Smart truncation: keep start + end + error lines from middle
+        from workspace_intelligence import smart_truncate
+        return smart_truncate(output, max_chars=ERROR_LIMIT)
 
     limit = limits.get(tool_name, 600)
     if len(output) > limit:

@@ -15,7 +15,6 @@ DONE flow (no exploitation):
   6. DONE (background checks: flag in workspace file, logs + http confirmed)
 """
 
-import inspect
 import json
 import logging
 import os
@@ -24,21 +23,18 @@ from pathlib import Path
 from typing import Optional
 from tools import (
     execute_tool, truncate_output, get_tool_descriptions,
-    TOOL_REGISTRY, parse_all_tool_calls, parse_tool_call,
+    parse_all_tool_calls, parse_tool_call,
 )
 from config import LLM_MAX_TOKENS, MAX_AGENT_ITERATIONS
 from llm.client import call_llm
 from prompts import render_system_prompt
 from skills import load_skill
 from sandbox import DockerSandbox
-from tools import (
-    execute_tool, truncate_output, get_tool_descriptions,
-    TOOL_REGISTRY,
-)
 from tools.filesystem import set_workspace as fs_set_workspace
 from tools.docker_tools import set_workspace as docker_set_workspace
 from tools.memory import set_spec as memory_set_spec
 from tools.reporting import set_workspace as reporting_set_workspace
+from workspace_intelligence import WorkspaceIntelligence
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +57,8 @@ class AgentPhase:
 
 
 PHASE_TRANSITIONS = {
-    "web_search":       AgentPhase.RESEARCH,
+    # web_search intentionally REMOVED — it's a universal utility tool now,
+    # available in any phase without triggering a phase transition.
     "write_file":       AgentPhase.BUILD,
     "patch_file":       AgentPhase.BUILD,
     "docker_up":        AgentPhase.DEPLOY,
@@ -72,10 +69,14 @@ PHASE_TRANSITIONS = {
 
 PHASE_GOALS = {
     "research": (
-        "Use web_search ONCE to confirm exploit technique, then immediately start "
-        "writing files with write_file. Do NOT call web_search more than once."
+        "Use web_search to research the exploit technique, then start "
+        "writing files with write_file."
     ),
-    "build": "Write all required files using write_file. Do NOT call web_search.",
+    "build": (
+        "Write all required files using write_file. "
+        "You may use web_search at any time to look up documentation, "
+        "verify dependency versions, or research correct syntax."
+    ),
     "audit": (
         "AUDIT PHASE: Re-read all written files and check for unintended flag exposure.\n"
         "Look for: flag in static files, HTML comments, client-side JS, error messages, "
@@ -235,7 +236,8 @@ def compact_for_phase(
             f"CRITICAL: The system has securely assigned host port {port} for your lab.\n"
             f"In your docker-compose.yml, you MUST strictly map this port using `{port}:<your_internal_port>`.\n"
             f"Do NOT use any other host port. "
-            f"Do NOT call web_search. Write files directly using write_file.\n\n"
+            f"Write files directly using write_file. "
+            f"You may use web_search at any time if you need documentation.\n\n"
             f"IMPORTANT — WEB UI: This is a web vulnerability lab. Every user-facing endpoint "
             f"MUST return HTML pages (with inline CSS styling), NOT JSON. "
             f"Include HTML forms for user input (login, search, etc.) and a result/dashboard page."
@@ -314,6 +316,9 @@ class ReActAgent:
         reporting_set_workspace(workspace)
         memory_set_spec(spec)
 
+        # ── Workspace Intelligence Layer ──────────────────────────────────
+        self.intelligence = WorkspaceIntelligence(workspace)
+
         self.skill_content = load_skill(spec.get("vuln_type", "")) if spec.get("vuln_type") else None
         self.system_prompt = render_system_prompt(spec, self.skill_content)
 
@@ -341,10 +346,6 @@ class ReActAgent:
         messages       = self._initial_messages()
         last_phase     = AgentPhase.RESEARCH
         no_tool_count  = 0
-
-        last_tool_name:  str | None = None
-        last_tool_error: str | None = None
-        repeated_error_count = 0
         consecutive_writes = 0
 
         # ── Chat history log for debugging ─────────────────────────────────
@@ -417,6 +418,16 @@ class ReActAgent:
                 messages   = compact_for_phase(self.system_prompt, self.checkpoint, current_phase)
                 last_phase = current_phase
 
+            # ── Inject workspace intelligence context ─────────────────────
+            intel_ctx = self.intelligence.get_context_block()
+            # Update the pinned checkpoint message to include workspace state
+            if len(messages) > 1:
+                base_summary = self.checkpoint.to_summary()
+                messages[1] = {
+                    "role": "user",
+                    "content": f"{base_summary}\n\n{intel_ctx}",
+                }
+
             # ── Context management ────────────────────────────────────────────
             messages = manage_context(messages, self.checkpoint)
 
@@ -462,6 +473,9 @@ class ReActAgent:
 
             clean_response = re.sub(r"<think>.*?</think>", "", response, flags=re.DOTALL).strip()
             messages.append({"role": "assistant", "content": clean_response[:4000] or response[:300]})
+
+            # ── Extract generation plan from AI response (Component 1) ────
+            self.intelligence.plan_tracker.try_extract_plan(clean_response)
 
 # ── Parse ALL tool calls (from think-free text!) ──────────────────
             tool_calls = parse_all_tool_calls(clean_response)
@@ -569,30 +583,23 @@ class ReActAgent:
                             f"using patch_file."
                         )
                         logger.warning(f"[Agent] Port override rejected: {called_port} != {assigned}")
-                        last_tool_name = tool_name
-                        last_tool_error = err_msg
                         messages.append({"role": "user", "content": f"[Observation]\n{err_msg}"})
                         should_continue = True
                         break
 
-                # ── File Completeness Check for Build ─────────────────────────
+                # ── Cross-Reference Check before Build (Component 3) ────────
                 if tool_name == "docker_build":
-                    missing = self._check_file_completeness()
-                    if missing:
+                    xref_issues = self.intelligence.xref.check_all()
+                    if xref_issues:
                         correction = (
                             "⚠️ CRITICAL: These files are referenced but DO NOT EXIST:\n"
-                            + "\n".join(f"  - {m}" for m in missing)
+                            + "\n".join(f"  - {m}" for m in xref_issues)
                             + "\n\nCreate each missing file with write_file NOW before building."
                         )
-                        logger.warning(f"[Agent] File completeness check failed: {missing}")
+                        logger.warning(f"[Agent] Cross-reference check failed: {xref_issues}")
                         messages.append({"role": "user", "content": correction})
                         
-                        last_tool_name = tool_name
-                        last_tool_error = correction
-                        repeated_error_count = 0
-                        
-                        # Stop execution of this tool and remaining tools
-                        _chat_log(f"[ITER {iteration}] docker_build BLOCKED — missing files: {missing}")
+                        _chat_log(f"[ITER {iteration}] docker_build BLOCKED — missing refs: {xref_issues}")
                         should_continue = True
                         break
 
@@ -602,31 +609,25 @@ class ReActAgent:
                 output     = truncate_output(tool_name, raw_output)
                 logger.debug(f"[TOOL RESULT] {tool_name} → {output[:500]}")
 
-                # ── Repeated error breaker ────────────────────────────────────
+                # ── Post-write intelligence (Components 3 & 4) ────────────
+                if tool_name in ("write_file", "patch_file") and not output.startswith("ERROR"):
+                    write_notices = self.intelligence.after_write_file(
+                        args.get("path", "")
+                    )
+                    if write_notices:
+                        output += f"\n\n{write_notices}"
+
+                # ── Error enrichment (Component 6) + failure tracking (5) ─
                 is_error = output.startswith("ERROR")
-                if is_error and tool_name == last_tool_name and output[:120] == (last_tool_error or "")[:120]:
-                    repeated_error_count += 1
-                    if repeated_error_count >= 3:
-                        fn  = TOOL_REGISTRY.get(tool_name)
-                        sig = str(inspect.signature(fn)) if fn else "(unknown)"
-                        messages.append({
-                            "role": "user",
-                            "content": (
-                                f"You have called '{tool_name}' {repeated_error_count} times "
-                                f"with the same error.\nSTOP. Exact signature: "
-                                f"{tool_name}{sig}\nError: {output[:200]}\n"
-                                f"Use a DIFFERENT approach."
-                            ),
-                        })
-                        repeated_error_count = 0
+                if is_error:
+                    # Enrich with workspace context + failure pattern guidance
+                    output = self.intelligence.after_tool_error(
+                        tool_name, output, args,
+                    )
                 else:
-                    if is_error:
-                        last_tool_error      = output
-                        repeated_error_count = 1 if tool_name == last_tool_name else 0
-                    else:
-                        repeated_error_count = 0
-                        last_tool_error      = None
-                last_tool_name = tool_name
+                    # Record success for failure detector state
+                    self.intelligence.record_success(tool_name, args, output)
+
 
                 # ── Update checkpoint & phase ─────────────────────────────────
                 self._update_checkpoint(tool_name, args, output)
@@ -738,51 +739,6 @@ class ReActAgent:
             pass
         return False
 
-    def _check_file_completeness(self) -> list[str]:
-        """Check all referenced files exist. Returns list of missing paths."""
-        missing = []
-        ws = Path(self.workspace)
-        
-        # 1. Dockerfile COPY sources
-        dockerfile = ws / "Dockerfile"
-        if dockerfile.exists():
-            for line in dockerfile.read_text(encoding="utf-8", errors="ignore").splitlines():
-                stripped = line.strip()
-                if stripped.startswith("COPY") and not stripped.startswith("#"):
-                    parts = stripped.split()
-                    if len(parts) >= 2:
-                        src = parts[1]
-                        if src not in (".", "./") and not (ws / src).exists():
-                            missing.append(f"Dockerfile COPY: {src}")
-        
-        # 2. package.json file: dependencies
-        pkg = ws / "package.json"
-        if pkg.exists():
-            try:
-                data = json.loads(pkg.read_text(encoding="utf-8", errors="ignore"))
-                for dep, ver in data.get("dependencies", {}).items():
-                    if isinstance(ver, str) and ver.startswith("file:"):
-                        dep_path = ver.replace("file:", "").lstrip("./")
-                        dep_dir = ws / dep_path
-                        if not dep_dir.exists():
-                            missing.append(f"dependency dir: {dep_path}/")
-                        else:
-                            dep_pkg = dep_dir / "package.json"
-                            if dep_pkg.exists():
-                                dp = json.loads(dep_pkg.read_text(encoding="utf-8", errors="ignore"))
-                                main = dp.get("main", "index.js")
-                                if not (dep_dir / main).exists():
-                                    missing.append(f"dependency main: {dep_path}/{main}")
-                                # Check postinstall script target
-                                ps = dp.get("scripts", {}).get("postinstall", "")
-                                if ps.startswith("node "):
-                                    script = ps.replace("node ", "").strip()
-                                    if not (dep_dir / script).exists():
-                                        missing.append(f"postinstall script: {dep_path}/{script}")
-            except Exception:
-                pass
-        
-        return missing
 
     def _run_syntax_gate(self) -> list[str]:
         """

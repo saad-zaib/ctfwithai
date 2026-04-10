@@ -64,6 +64,18 @@ for noisy_logger in ("httpcore", "httpx", "httpcore.connection", "httpcore.http1
                       "urllib3", "urllib3.connectionpool", "hpack"):
     logging.getLogger(noisy_logger).setLevel(logging.WARNING)
 
+# Suppress repetitive uvicorn access logs for job-polling endpoints
+# (the backend polls GET /jobs/{id} every few seconds — extremely noisy)
+class _SuppressPollingFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        # Drop ALL job-polling access logs (200, 404, etc.)
+        if "GET /jobs/" in msg:
+            return False
+        return True
+
+logging.getLogger("uvicorn.access").addFilter(_SuppressPollingFilter())
+
 # ── In-memory job tracker ──
 # Key: job_id → Value: {"status": "pending/running/done/failed", "result": {...}}
 jobs: dict = {}
