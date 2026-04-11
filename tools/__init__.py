@@ -560,20 +560,20 @@ def truncate_output(tool_name: str, output: str) -> str:
     ERROR_LIMIT = 4000
 
     limits = {
-        "read_file":     1500,
-        "docker_logs":   1000,
-        "docker_up":     3000,
+        "read_file":     4000,
+        "docker_logs":   3000,
+        "docker_up":     6000,
         "docker_down":    400,
-        "docker_build":  3000,
-        "run_bash":       800,
-        "npm_install":    600,
-        "pip_install":    400,
-        "http_request":   600,
-        "web_search":     500,
-        "docker_ps":      300,
-        "docker_inspect": 400,
-        "search_code":    600,
-        "mongo_query":    400,
+        "docker_build":  6000,
+        "run_bash":      2000,
+        "npm_install":   1500,
+        "pip_install":    800,
+        "http_request":  1500,
+        "web_search":    8000,
+        "docker_ps":      600,
+        "docker_inspect":  800,
+        "search_code":   1500,
+        "mongo_query":    800,
     }
 
     is_error = output.lstrip().upper().startswith("ERROR")

@@ -47,7 +47,11 @@ def write_file(path: str, content: str) -> str:
     try:
         resolved.parent.mkdir(parents=True, exist_ok=True)
         resolved.write_text(content, encoding="utf-8")
-        return f"OK: Written {len(content)} bytes to {resolved}"
+        # Echo back preview so the AI can verify content wasn't corrupted
+        preview = content[:300]
+        if len(content) > 300:
+            preview += f"\n...[{len(content) - 300} more chars]"
+        return f"OK: Written {len(content)} bytes to {resolved}\n--- PREVIEW ---\n{preview}"
     except Exception as e:
         return f"ERROR writing {path}: {e}"
 

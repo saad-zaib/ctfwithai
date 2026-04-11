@@ -25,7 +25,7 @@ def set_spec(spec: dict):
     _spec = spec
 
 
-def web_search(query: str, max_results: int = 3) -> str:
+def web_search(query: str, max_results: int = 5) -> str:
     """
     Search the web for Docker image tags, library versions, or exploit techniques.
     Uses Tavily Search API (fast, structured, built for agents).
@@ -59,7 +59,7 @@ def web_search(query: str, max_results: int = 3) -> str:
         formatted = []
         for r in results:
             title = r.get("title", "")
-            content = r.get("content", "")[:250]
+            content = r.get("content", "")[:1500]
             url = r.get("url", "")
             formatted.append(f"• {title}\n  {content}\n  {url}")
 

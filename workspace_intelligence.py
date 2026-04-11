@@ -44,9 +44,43 @@ _TEXT_EXTENSIONS = (
 )
 
 
+# Known scaffolding command patterns found in Dockerfiles.
+# When detected, BuildOrderChecker suppresses the "write source first" warning
+# and CrossReferenceEngine skips CMD/ENTRYPOINT target checks.
+_SCAFFOLD_PATTERNS = [
+    r"create-next-app",
+    r"create-react-app",
+    r"create-vue",
+    r"create-nuxt",
+    r"create-svelte",
+    r"create-astro",
+    r"create-expo-app",
+    r"angular[/\\]cli\s+new",
+    r"django-admin\s+startproject",
+    r"flask\s+init",
+    r"rails\s+new",
+    r"start\.spring\.io",
+    r"spring\s+init",
+    r"npx\s+(-y\s+)?create-\w+",  # Broad catch-all for npm create patterns
+]
+
+
 def _should_skip(filepath: Path) -> bool:
     """Check if a file should be excluded from workspace scans."""
     return any(part in _SKIP_DIRS for part in filepath.parts)
+
+
+def _is_scaffolded_dockerfile(content: str) -> bool:
+    """Check if a Dockerfile uses framework CLI scaffolding.
+
+    When True, the Dockerfile creates application boilerplate via
+    RUN commands (e.g., npx create-next-app), so CMD/ENTRYPOINT targets
+    won't exist in the workspace — they'll be generated inside the container.
+    """
+    for pattern in _SCAFFOLD_PATTERNS:
+        if re.search(pattern, content, re.IGNORECASE):
+            return True
+    return False
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -364,12 +398,20 @@ class CrossReferenceEngine:
     # ── Dockerfile ──────────────────────────────────────────────────────────
 
     def _check_dockerfile(self, path: Path) -> list[str]:
-        """Parse Dockerfile for COPY, ADD, CMD, ENTRYPOINT references."""
+        """Parse Dockerfile for COPY, ADD, CMD, ENTRYPOINT references.
+
+        For scaffolded Dockerfiles (those using npx create-next-app, etc.),
+        CMD/ENTRYPOINT checks are skipped because those targets are created
+        inside the container by the scaffold command, not in the workspace.
+        COPY checks are still performed since the AI must create overlay files.
+        """
         issues = []
         try:
             content = path.read_text(encoding="utf-8", errors="ignore")
         except Exception:
             return []
+
+        scaffolded = _is_scaffolded_dockerfile(content)
 
         for line in content.splitlines():
             stripped = line.strip()
@@ -378,7 +420,7 @@ class CrossReferenceEngine:
 
             upper = stripped.upper()
 
-            # ── COPY / ADD source files ────────────────────────────────────
+            # ── COPY / ADD source files (always checked) ──────────────────
             if upper.startswith(("COPY ", "ADD ")):
                 parts = stripped.split()
                 if len(parts) < 2:
@@ -397,8 +439,8 @@ class CrossReferenceEngine:
                             f"Dockerfile COPY/ADD '{src}' → file not found"
                         )
 
-            # ── CMD / ENTRYPOINT targets ───────────────────────────────────
-            if upper.startswith(("CMD ", "ENTRYPOINT ")):
+            # ── CMD / ENTRYPOINT targets (skip for scaffolded) ────────────
+            if not scaffolded and upper.startswith(("CMD ", "ENTRYPOINT ")):
                 targets = self._extract_cmd_targets(stripped)
                 for t in targets:
                     if not (self.workspace / t).exists():
@@ -617,10 +659,27 @@ class BuildOrderChecker:
         """
         Check if a container config is being written before app code.
         Returns a warning string if so, None if order is fine.
+
+        Suppresses the warning for scaffolded Dockerfiles (e.g., those
+        containing `npx create-next-app`) because the scaffold command
+        creates the application code inside the container.
         """
         basename = Path(filepath).name.lower()
         if basename not in _CONFIG_FILES:
             return None
+
+        # If this IS a Dockerfile, check if it uses scaffolding
+        if basename == "dockerfile":
+            dockerfile_path = self.workspace / filepath
+            if dockerfile_path.exists():
+                try:
+                    content = dockerfile_path.read_text(
+                        encoding="utf-8", errors="ignore"
+                    )
+                    if _is_scaffolded_dockerfile(content):
+                        return None  # Scaffolded — no warning needed
+                except Exception:
+                    pass
 
         # Check if ANY application source files exist
         has_source = any(

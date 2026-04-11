@@ -41,11 +41,12 @@ logger = logging.getLogger(__name__)
 # ── Configuration ───────────────────────────────────────────────────────────────
 
 MAX_ITERATIONS = MAX_AGENT_ITERATIONS   # 50
-HISTORY_WINDOW = 30
+HISTORY_WINDOW = 60
 HISTORY_PIN    = 3
 WARN_AT_80_PCT = True
 WARN_AT_97_PCT = True
-RECENT_FULL       = 6
+RECENT_FULL       = 15
+MAX_IDENTICAL_ERRORS = 3  # Circuit breaker: abort if same error repeats this many times
 
 # ── Agent Phase Tracking ────────────────────────────────────────────────────────
 
@@ -161,6 +162,19 @@ class Checkpoint:
         lines.append(f"Flag to embed: {flag}")
         if self.errors:
             lines.append(f"Recent errors: {'; '.join(self.errors[-2:])}")
+
+        # ── File Content Recall ──────────────────────────────────────────
+        # Surface content previews so the AI remembers what it wrote
+        # (prevents amnesia from context window trimming)
+        if self.file_contents:
+            lines.append("\n[FILE CONTENTS RECALL]")
+            for fpath, content in list(self.file_contents.items())[-8:]:
+                preview = content[:400].replace('\n', '\n  ')
+                if len(content) > 400:
+                    preview += f"\n  ...[{len(content) - 400} more chars]"
+                lines.append(f"── {fpath} ({len(content)} bytes) ──")
+                lines.append(f"  {preview}")
+
         return "\n".join(lines)
 
 
@@ -214,12 +228,12 @@ def manage_context(messages: list, checkpoint: Checkpoint) -> list:
 
     return pinned + recent
 
-def compact_for_phase(
+def get_phase_transition_message(
     system_prompt: str,
     checkpoint: Checkpoint,
     new_phase: str,
-) -> list:
-    """Hard context reset at phase transitions."""
+) -> dict:
+    """Returns a message to guide the LLM at phase transitions without wiping history."""
     spec = checkpoint.spec
     port = spec.get("assigned_port", 3000)
 
@@ -287,12 +301,11 @@ def compact_for_phase(
 
     brief = phase_briefs.get(new_phase, f"[{new_phase.upper()} PHASE]")
 
-    return [
-        {"role": "system",    "content": system_prompt},
-        {"role": "user",      "content": checkpoint.to_summary()},
-        {"role": "assistant", "content": f"Understood. Entering {new_phase} phase now."},
-        {"role": "user",      "content": brief},
-    ]
+    return {
+        "role": "user",
+        "content": f"=== PHASE TRANSITION COMPLETE: NOW IN {new_phase.upper()} PHASE ===\n\n{brief}\n\n"
+                   f"Do NOT regenerate your overall plan. Your current plan remains active."
+    }
 
 
 # ── ReAct Agent ─────────────────────────────────────────────────────────────────
@@ -328,6 +341,28 @@ class ReActAgent:
             PHASE_GOALS["research"] if not self.skill_content
             else "The skill blueprint above has all the info you need. Skip web_search and go directly to write_file."
         )
+
+        # ── Extract vuln_nature info from context (generalist mode) ────────
+        vuln_nature_info = ""
+        ctx = self.spec.get("context", {})
+        if isinstance(ctx, dict):
+            vuln_nature = ctx.get("vuln_nature", "")
+            vulnerable_pkg = ctx.get("vulnerable_package", {})
+            setup_instructions = ctx.get("setup_instructions", "")
+
+            if vuln_nature:
+                vuln_nature_info += f"\nVulnerability nature: {vuln_nature}\n"
+            if vulnerable_pkg and isinstance(vulnerable_pkg, dict):
+                pkg_name = vulnerable_pkg.get("name", "")
+                pkg_ver = vulnerable_pkg.get("vulnerable_version", "")
+                pkg_note = vulnerable_pkg.get("note", "")
+                if pkg_name:
+                    vuln_nature_info += f"Vulnerable package: {pkg_name} {pkg_ver}\n"
+                if pkg_note:
+                    vuln_nature_info += f"Note: {pkg_note}\n"
+            if setup_instructions:
+                vuln_nature_info += f"Setup instructions: {setup_instructions}\n"
+
         return [
             {"role": "system", "content": self.system_prompt},
             {"role": "user",   "content": self.checkpoint.to_summary()},
@@ -335,7 +370,8 @@ class ReActAgent:
                 "role": "user",
                 "content": (
                     f"Build a CTF lab for '{vuln_label}'. "
-                    f"The flag is: {self.flag}\n\n"
+                    f"The flag is: {self.flag}\n"
+                    f"{vuln_nature_info}\n"
                     f"{research_goal}"
                 ),
             },
@@ -347,6 +383,9 @@ class ReActAgent:
         last_phase     = AgentPhase.RESEARCH
         no_tool_count  = 0
         consecutive_writes = 0
+        # Circuit breaker: track consecutive identical errors
+        _last_error_sig    = None
+        _identical_error_count = 0
 
         # ── Chat history log for debugging ─────────────────────────────────
         chat_log_path = os.path.join(self.workspace, "chat_history.log")
@@ -415,7 +454,8 @@ class ReActAgent:
                 AgentPhase.BUILD, AgentPhase.AUDIT, AgentPhase.DEPLOY
             ):
                 logger.info(f"[Agent] Phase transition: {last_phase} → {current_phase}")
-                messages   = compact_for_phase(self.system_prompt, self.checkpoint, current_phase)
+                transition_msg = get_phase_transition_message(self.system_prompt, self.checkpoint, current_phase)
+                messages.append(transition_msg)
                 last_phase = current_phase
 
             # ── Inject workspace intelligence context ─────────────────────
@@ -472,7 +512,7 @@ class ReActAgent:
                 continue
 
             clean_response = re.sub(r"<think>.*?</think>", "", response, flags=re.DOTALL).strip()
-            messages.append({"role": "assistant", "content": clean_response[:4000] or response[:300]})
+            messages.append({"role": "assistant", "content": clean_response[:16000] or response[:300]})
 
             # ── Extract generation plan from AI response (Component 1) ────
             self.intelligence.plan_tracker.try_extract_plan(clean_response)
@@ -699,7 +739,39 @@ class ReActAgent:
                 # Stop executing remaining tools if this one errored
                 if is_error:
                     logger.warning(f"[Agent] Tool {tool_name} errored — stopping batch, waiting for LLM decision")
-                    break
+
+                    # ── Circuit breaker: detect repeated identical errors ──
+                    error_sig = f"{tool_name}:{output[:80]}"
+                    if error_sig == _last_error_sig:
+                        _identical_error_count += 1
+                        logger.warning(
+                            f"[Agent] Same error repeated {_identical_error_count}/{MAX_IDENTICAL_ERRORS} times"
+                        )
+                        if _identical_error_count >= MAX_IDENTICAL_ERRORS:
+                            messages.append({
+                                "role": "user",
+                                "content": (
+                                    f"🚨 CIRCUIT BREAKER: The SAME error has occurred {_identical_error_count} times "
+                                    f"in a row. Your current approach is fundamentally broken.\n\n"
+                                    f"You MUST try a COMPLETELY DIFFERENT strategy:\n"
+                                    f"  - If a package version fails: use a different version or a different package entirely\n"
+                                    f"  - If a framework scaffold fails: switch to a simpler framework (e.g., plain Express)\n"
+                                    f"  - If a Dockerfile command fails: rewrite the entire Dockerfile with a different base image\n"
+                                    f"  - If a build error persists: delete the broken file and rewrite it from scratch\n\n"
+                                    f"Do NOT repeat the same fix. Change your approach NOW."
+                                ),
+                            })
+                            _identical_error_count = 0
+                            _last_error_sig = None
+                    else:
+                        _last_error_sig = error_sig
+                        _identical_error_count = 1
+
+                    break  # Stop batch on error — let LLM decide next step
+                else:
+                    # Reset circuit breaker on success
+                    _last_error_sig = None
+                    _identical_error_count = 0
 
         logger.error(f"[Agent] Max iterations ({MAX_ITERATIONS}) reached.")
         return {
@@ -775,6 +847,20 @@ class ReActAgent:
             error_keywords = []
 
             if ext == 'js':
+                # Skip JSX files — node --check cannot parse JSX syntax,
+                # but JSX-in-.js is standard in Next.js/React projects.
+                # Detect JSX by checking for common patterns.
+                peek_cmd = f'head -30 "{filepath}" 2>/dev/null'
+                peek = self.sandbox.execute_bash(peek_cmd, timeout=5).strip()
+                is_jsx = any(marker in peek for marker in [
+                    '<html', '<div', '<main', '<form', '<input', '<button',
+                    '<style jsx', 'React', 'from "react"', "from 'react'",
+                    'className=', 'onClick=', '{children}',
+                ])
+                # Also skip if file is inside app/ or pages/ of a Next.js project
+                is_nextjs_route = '/app/' in filepath or '/pages/' in filepath
+                if is_jsx or is_nextjs_route:
+                    continue  # Next.js compiler handles these, node --check can't
                 check_cmd = f'node --check "{filepath}" 2>&1'
                 error_keywords = ['SyntaxError', 'Error:', 'Unexpected']
             elif ext == 'py':

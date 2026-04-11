@@ -191,7 +191,7 @@ def _call_ollama(
         "options": {
             "temperature": temperature,
             "num_predict": max_tokens,
-            "num_ctx": int(os.getenv("NUM_CTX", "16384")),
+            "num_ctx": int(os.getenv("NUM_CTX", "32768")),
         },
     }
 
