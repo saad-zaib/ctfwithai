@@ -65,6 +65,7 @@ PHASE_TRANSITIONS = {
     "docker_up":        AgentPhase.DEPLOY,
     "docker_build":     AgentPhase.DEPLOY,
     "docker_logs":      AgentPhase.DEPLOY,
+    "docker_exec":      AgentPhase.DEPLOY,
     "wait_for_service": AgentPhase.DEPLOY,
 }
 
@@ -92,7 +93,7 @@ PHASE_GOALS = {
         "4. docker_logs                       — check for errors/warnings\n"
         "5. http_request to /                 — confirm service responds\n"
         "6. DONE\n"
-        "If errors at any step: fix ONLY the broken file with patch_file, restart from step 1."
+        "If errors at any step: DIAGNOSE with docker_exec FIRST, then fix the specific issue and restart from step 1."
     ),
 }
 
@@ -282,14 +283,19 @@ def get_phase_transition_message(
             f"  STEP 3: docker_up(compose_file=\'.\')"
             f"     -> start containers\n"
             f"  STEP 4: wait_for_service(url=\'http://localhost:{port}\', timeout=30)\n"
-            f"  STEP 5: docker_logs(container=\'<name>\', tail=50) -> CHECK FOR ERRORS\n"
-            f"          - Errors found -> use write_file to FULLY REWRITE the broken file, then restart from STEP 2\n"
-            f"          - IMPORTANT: Do NOT use patch_file repeatedly. If a file has errors, rewrite it entirely with write_file.\n"
-            f"          - IGNORE all warnings (Docker version warnings, npm deprecation, etc.) — only act on actual ERRORS\n"
+            f"  STEP 5: docker_logs(container=\'{lab_id}-<service>-1\', tail=50) -> CHECK FOR ERRORS\n"
+            f"          - If errors: DIAGNOSE with docker_exec BEFORE rewriting files\n"
+            f"          - IGNORE all warnings (Docker version warnings, npm deprecation, etc.)\n"
+            f"  STEP 5b (if errors): DIAGNOSE with docker_exec:\n"
+            f"          docker_exec(container=\'{lab_id}-<service>-1\', cmd=\'cat package.json\')\n"
+            f"          docker_exec(container=\'...\', cmd=\'ls node_modules/.bin/\')\n"
+            f"          docker_exec(container=\'...\', cmd=\'ls -la /app/\')\n"
+            f"          → Fix ONLY the specific issue found, then restart from STEP 2\n"
             f"  STEP 6: http_request(url=\'http://localhost:{port}/\', method=\'GET\')\n"
             f"          -> Any HTTP response (even 404) confirms the service is alive\n"
-            f"          -> Do NOT rewrite your app to add missing endpoints. Just confirm the service responds.\n"
             f"  STEP 7: Call DONE\n\n"
+            f"Container name pattern: {lab_id}-<service_name>-1\n"
+            f"(service_name is usually 'web' or 'app' — check your docker-compose.yml)\n\n"
             f"Do NOT skip any step. Do NOT attempt to exploit the vulnerability.\n"
             f"Files ready: {', '.join(checkpoint.built)}\n"
             + (f"\n⚠️ LAST ERROR (from previous phase): {checkpoint.errors[-1]}\n"
@@ -352,6 +358,9 @@ class ReActAgent:
             condensed = ctx.get("condensed_context", {})
             vuln_summary = ctx.get("vuln_summary", "")
             attack_vector = ctx.get("attack_vector", "")
+            # Extract framework from tech_stack for framework-specific guidance
+            ts = ctx.get("tech_stack", {})
+            framework = ts.get("framework", "") if isinstance(ts, dict) else ""
 
             # ── Surface condensed_context prominently ──
             if condensed and isinstance(condensed, dict):
@@ -381,6 +390,12 @@ class ReActAgent:
             if vuln_nature == "version_based" and vulnerable_pkg:
                 pkg_name = vulnerable_pkg.get("name", "unknown")
                 pkg_ver = vulnerable_pkg.get("vulnerable_version", "unknown")
+
+                # Get detailed setup from condensed_context
+                setup_detail = ""
+                if condensed and isinstance(condensed, dict):
+                    setup_detail = condensed.get("how_to_set_it_up", "")
+
                 vuln_nature_info += (
                     f"\n🚨 CRITICAL: This is a VERSION-BASED vulnerability.\n"
                     f"The vulnerability exists IN {pkg_name}@{pkg_ver} itself.\n"
@@ -388,9 +403,29 @@ class ReActAgent:
                     f"Your job is:\n"
                     f"  1. Install {pkg_name}@{pkg_ver} (use scaffolding for complex frameworks)\n"
                     f"  2. Create the minimal attack surface ({setup_instructions or 'see condensed_context'})\n"
-                    f"  3. Put the flag in /flag.txt inside the container\n"
+                    f"  3. In Dockerfile: COPY flag.txt /flag.txt (at filesystem ROOT, not /app/)\n"
                     f"  4. The exploit will use the framework's own vulnerability to achieve RCE\n"
-                    f"Do NOT fall back to XSS, SQLi, or any other generic vulnerability.\n"
+                )
+
+                if setup_detail:
+                    vuln_nature_info += f"\nDETAILED SETUP: {setup_detail}\n"
+
+                # Framework-specific clarifications
+                framework_lower = (framework or "").lower() if framework else ""
+                if "react" in framework_lower or "next" in framework_lower or "next" in setup_instructions.lower():
+                    vuln_nature_info += (
+                        f"\n⚠️ NEXT.JS SPECIFIC REQUIREMENTS:\n"
+                        f"- Server Actions use the 'use server' directive in a separate file (e.g., app/actions.ts)\n"
+                        f"- The form MUST invoke the Server Action directly: action={{submitFn}}\n"
+                        f"- Do NOT use API Routes (app/api/*/route.ts) — they bypass the vulnerable code path\n"
+                        f"- The exploit targets React Flight Protocol deserialization in Server Actions\n"
+                        f"- Example correct structure:\n"
+                        f"    app/actions.ts: 'use server' + export async function submitData(formData)\n"
+                        f"    app/page.tsx: import {{ submitData }} from './actions'; <form action={{submitData}}>\n"
+                    )
+
+                vuln_nature_info += (
+                    f"\nDo NOT fall back to XSS, SQLi, or any other generic vulnerability.\n"
                     f"Do NOT create a plain Express app — use the correct framework.\n"
                 )
 
@@ -470,6 +505,7 @@ class ReActAgent:
                     messages.append({
                         "role": "user",
                         "content": (
+                            f"[AGENT GUIDANCE]\n"
                             f"⚠️ SYNTAX VALIDATION FAILED — fix these errors before deploying:\n"
                             f"{error_report}\n\n"
                             f"Use write_file to rewrite the broken file(s) with correct syntax, "
@@ -542,6 +578,12 @@ class ReActAgent:
                 messages.append({"role": "user", "content": nudge})
                 continue
 
+            # ── Extract think content for logging ────────────────────────────
+            think_match = re.search(r"<think>(.*?)</think>", response, flags=re.DOTALL)
+            if think_match:
+                think_summary = think_match.group(1).strip()[:200]
+                logger.debug(f"[Agent] AI reasoning: {think_summary}...")
+
             clean_response = re.sub(r"<think>.*?</think>", "", response, flags=re.DOTALL).strip()
             messages.append({"role": "assistant", "content": clean_response[:16000] or response[:300]})
 
@@ -561,6 +603,7 @@ class ReActAgent:
                     messages.append({
                         "role": "user",
                         "content": (
+                            f"[AGENT GUIDANCE]\n"
                             f"⚠️ Your {t}() call FAILED — the JSON in <args> was malformed "
                             f"(likely due to complex HTML content with nested quotes).\n\n"
                             f"FIX: Split large files into parts:\n"
@@ -582,6 +625,7 @@ class ReActAgent:
                     messages.append({
                         "role": "user",
                         "content": (
+                            f"[AGENT GUIDANCE]\n"
                             "You MUST output a tool call. Format:\n"
                             "<tool>tool_name</tool>\n"
                             "<args>{\"key\": \"value\"}</args>"
@@ -590,7 +634,7 @@ class ReActAgent:
                 else:
                     messages.append({
                         "role": "user",
-                        "content": "Please output a tool call using <tool></tool> and <args></args> tags.",
+                        "content": "[AGENT GUIDANCE]\nPlease output a tool call using <tool></tool> and <args></args> tags.",
                     })
                 continue
 
@@ -626,7 +670,7 @@ class ReActAgent:
                         steps_text = "\n".join(f"  - {m}" for m in missing)
                         messages.append({
                             "role": "user",
-                            "content": f"DONE rejected. Complete these missing steps first:\n{steps_text}",
+                            "content": f"[AGENT GUIDANCE]\nDONE rejected. Complete these missing steps first:\n{steps_text}",
                         })
                         should_continue = True
                         break
@@ -641,6 +685,20 @@ class ReActAgent:
 
                 # ── Ensure port in args matches assigned port ─────────────────
                 assigned = self.spec.get("assigned_port", 3000)
+                
+                if tool_name == "write_file" and "docker-compose" in args.get("path", ""):
+                    content = args.get("content", "")
+                    if f'"{assigned}:' not in content and f"'{assigned}:" not in content and f" {assigned}:" not in content:
+                        messages.append({
+                            "role": "user",
+                            "content": (
+                                f"[AGENT GUIDANCE]\n"
+                                f"⚠️ WARNING: Your docker-compose.yml doesn't seem to map "
+                                f"the assigned port {assigned}. You MUST use '{assigned}:<internal_port>' "
+                                f"in the ports section. If you just wrote the wrong port, fix it immediately."
+                            ),
+                        })
+
                 if tool_name in ("wait_for_service", "http_request") and "url" in args:
                     port_match = re.search(r":(\d+)(/|$)", args["url"])
                     if port_match and port_match.group(1) != str(assigned):
@@ -663,6 +721,7 @@ class ReActAgent:
                     xref_issues = self.intelligence.xref.check_all()
                     if xref_issues:
                         correction = (
+                            "[AGENT GUIDANCE]\n"
                             "⚠️ CRITICAL: These files are referenced but DO NOT EXIST:\n"
                             + "\n".join(f"  - {m}" for m in xref_issues)
                             + "\n\nCreate each missing file with write_file NOW before building."
@@ -709,15 +768,40 @@ class ReActAgent:
                     consecutive_writes += 1
                     if consecutive_writes >= 3 and self.checkpoint.phase == AgentPhase.DEPLOY:
                         stall_msg = (
-                            f"⚠️ STALL DETECTED: You have written files {consecutive_writes} times "
-                            f"without calling docker_build or docker_up.\n"
-                            f"STOP rewriting files. Your next call MUST be:\n"
-                            f"  docker_build(context_path=\".\")\n"
-                            f"If docker_build succeeds, then call docker_up(compose_file=\".\")."
+                            f"[AGENT GUIDANCE]\n"
+                            f"⚠️ STALL DETECTED: You have rewritten files {consecutive_writes} times "
+                            f"without a successful deploy. STOP writing and DIAGNOSE first:\n"
+                            f"  1. docker_exec(container=\"{self.lab_id}-app-1\", cmd=\"cat package.json\")\n"
+                            f"  2. docker_exec(container=\"{self.lab_id}-app-1\", cmd=\"ls node_modules/.bin/\")\n"
+                            f"  3. docker_exec(container=\"{self.lab_id}-app-1\", cmd=\"ls -la /app/\")\n"
+                            f"Understand what's ACTUALLY inside the container before making changes."
                         )
                         messages.append({"role": "user", "content": stall_msg})
                         logger.warning(f"[Agent] Stall detected: {consecutive_writes} consecutive writes in deploy phase")
                         consecutive_writes = 0  # reset so it fires again if needed
+                        
+                    # Semantic circuit breaker for Dockerfile
+                    if not is_error and tool_name == "write_file":
+                        _file_rewrite_count = getattr(self.checkpoint, "_file_rewrite_count", {})
+                        target_file = args.get("path", "")
+                        _file_rewrite_count[target_file] = _file_rewrite_count.get(target_file, 0) + 1
+                        self.checkpoint._file_rewrite_count = _file_rewrite_count
+                        
+                        if target_file == "Dockerfile" and _file_rewrite_count["Dockerfile"] >= 3:
+                            messages.append({
+                                "role": "user",
+                                "content": (
+                                    f"[AGENT GUIDANCE]\n"
+                                    f"🚨 CIRCUIT BREAKER: You've rewritten Dockerfile {_file_rewrite_count['Dockerfile']} times. "
+                                    f"STOP. Your Dockerfile approach is not working.\n"
+                                    f"Before writing it again, you MUST:\n"
+                                    f"1. docker_exec to inspect what's inside the current container\n"
+                                    f"2. Use docker_logs to check the exact crash\n"
+                                    f"3. Try a fundamentally DIFFERENT approach (e.g., skip complex scaffolding if it fails)"
+                                ),
+                            })
+                            _file_rewrite_count["Dockerfile"] = 0
+
                 elif tool_name in ("docker_build", "docker_up"):
                     consecutive_writes = 0
 
@@ -730,6 +814,7 @@ class ReActAgent:
                     messages.append({
                         "role": "user",
                         "content": (
+                            f"[AGENT GUIDANCE]\n"
                             f"docker_up succeeded. "
                             f"Now call wait_for_service(url=\"http://localhost:{assigned}\", timeout=30)."
                         ),
@@ -740,6 +825,7 @@ class ReActAgent:
                         messages.append({
                             "role": "user",
                             "content": (
+                                "[AGENT GUIDANCE]\n"
                                 "✅ Service is up! Complete these final steps:\n\n"
                                 f"STEP 1: docker_logs(container='<name>', tail=50)\n"
                                 f"STEP 2: http_request(url=\"http://localhost:{assigned}/\", method=\"GET\")\n"
@@ -761,9 +847,13 @@ class ReActAgent:
                         messages.append({
                             "role": "user",
                             "content": (
-                                f"Service timed out — container likely crashing. "
-                                f"Call docker_logs(container=\"{container_name}\") to see the crash reason. "
-                                f"Do NOT rewrite files until you read the logs."
+                                f"[AGENT GUIDANCE]\n"
+                                f"Service timed out. Follow these diagnostic steps IN ORDER:\n"
+                                f"1. docker_logs(container=\"{container_name}\", tail=50)\n"
+                                f"2. docker_exec(container=\"{container_name}\", cmd=\"cat package.json\")\n"
+                                f"3. docker_exec(container=\"{container_name}\", cmd=\"ls node_modules/.bin/\")\n"
+                                f"4. docker_exec(container=\"{container_name}\", cmd=\"ls -la /app/\")\n"
+                                f"Fix ONLY the specific issue found. Do NOT rewrite the entire Dockerfile."
                             ),
                         })
 
@@ -782,6 +872,7 @@ class ReActAgent:
                             messages.append({
                                 "role": "user",
                                 "content": (
+                                    f"[AGENT GUIDANCE]\n"
                                     f"🚨 CIRCUIT BREAKER: The SAME error has occurred {_identical_error_count} times "
                                     f"in a row. Your current approach is fundamentally broken.\n\n"
                                     f"You MUST try a COMPLETELY DIFFERENT strategy:\n"

@@ -562,6 +562,7 @@ def truncate_output(tool_name: str, output: str) -> str:
     limits = {
         "read_file":     4000,
         "docker_logs":   3000,
+        "docker_exec":   4000,
         "docker_up":     6000,
         "docker_down":    400,
         "docker_build":  6000,

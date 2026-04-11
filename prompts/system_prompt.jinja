@@ -260,21 +260,40 @@ EXECUTION STRATEGY:
 5. Deploy in this EXACT order:
    a. docker_build(context_path=".")  — build image, catches errors early
    b. docker_up(compose_file=".")     — start containers (only after build succeeds)
+      - IF docker_up fails, DO NOT alter the port bindings! Only fix your Dockerfile configuration.
    c. wait_for_service               — wait for the port to respond
+      - IF TIMEOUT occurs, DO NOT rewrite files! Proceed immediately to docker_logs.
    d. docker_logs                    — check for errors or serious warnings
-      - Errors: fix ONLY the broken file with patch_file, then restart from step a
+      - If errors found: DIAGNOSE with docker_exec BEFORE fixing (see debugging rules below)
       - Non-critical warnings (npm deprecation notices): safe to ignore
-   e. http_request to /login         — confirm endpoint responds (any HTTP response is fine)
+   e. http_request to /              — confirm endpoint responds (any HTTP response is fine)
    f. DONE                           — only after all above steps complete
 6. NEVER call docker_up before docker_build — always build first
 7. Do NOT rewrite entire files — use patch_file for targeted fixes
 
 DEBUGGING RULES:
-- If docker_up fails: check docker_logs, fix the specific file, redeploy
-- If npm install fails: the ERROR message shows the exact issue — fix that specific version
-- If a dependency is unavailable (removed from registry, etc.): use web_search to verify,
-  then either find an alternative OR report the issue via DONE with an INFEASIBLE summary
-- If the service doesn't start: verify ports, dependencies, and database initialization
+⚡ RULE #1: INSPECT BEFORE YOU FIX. Never rewrite a Dockerfile or config blindly.
+   Use docker_exec to look inside the container FIRST:
+   - docker_exec(container="<lab_id>-<service>-1", cmd="cat package.json")
+   - docker_exec(container="<lab_id>-<service>-1", cmd="ls node_modules/.bin/")
+   - docker_exec(container="<lab_id>-<service>-1", cmd="ls -la /app/")
+   - docker_exec(container="<lab_id>-<service>-1", cmd="node -e 'console.log(require(\"next/package.json\").version)'")
+
+CONTAINER DIAGNOSTIC CHECKLIST (use when service fails to start):
+1. docker_logs  — read the error message carefully
+2. docker_exec(cmd="cat package.json") — verify installed dependencies
+3. docker_exec(cmd="ls node_modules/.bin/") — verify binaries exist
+4. docker_exec(cmd="ls -la /app/") — verify file structure matches expectations
+5. docker_exec(cmd="cat /flag.txt 2>/dev/null || echo 'flag missing'") — verify flag
+
+SPECIFIC ERROR PATTERNS:
+- "command not found" (e.g., "next: not found"):
+  → docker_exec: check if package.json has the dependency, check node_modules/.bin/
+  → If missing: fix the Dockerfile install step ONLY, don't rewrite everything
+- npm install fails: the ERROR message shows the exact issue — fix that specific version
+- Dependency unavailable: use web_search to verify, find alternative or report INFEASIBLE
+- Service doesn't start: docker_exec to check config files, env vars, ports
+- NEVER rewrite the entire Dockerfile more than TWICE without using docker_exec to diagnose
 - NEVER rewrite all files when only one line needs fixing
 
 WORKSPACE AWARENESS:
