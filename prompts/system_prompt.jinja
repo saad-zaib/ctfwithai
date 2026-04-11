@@ -318,11 +318,24 @@ CTF DESIGN PATTERNS (match the best pattern for your vulnerability):
 - PATH TRAVERSAL/LFI: file viewer → ../../ → read /flag.txt
 - IDOR: change ID param → access other user's data containing flag
 - DESERIALIZATION: serialized input → unsafe deserialize → RCE → read /flag.txt
+- VERSION-BASED (framework/library CVE): install the EXACT vulnerable version of the
+  framework → set up the minimal attack surface (e.g., Server Actions form for React2Shell,
+  login endpoint for auth CVEs) → flag in /flag.txt readable via RCE or exploit.
+  The vulnerability exists in the FRAMEWORK ITSELF — you do NOT write custom vulnerable
+  code. Your job is: install the right version, create the right entry point, done.
 
 GENERALIST RULES:
 - Build a REALISTIC exploitable application; the vulnerability must be exploitable, not theoretical
-- Use tech stack hints if provided; follow challenge_design if provided
-- If dependency versions are specified, use those exact versions
+- If `condensed_context` is provided, use it as your PRIMARY build guide — it contains
+  distilled instructions for what to install, how to set it up, and how exploitation works
+- challenge_design is ADVISORY only. Decide your own file structure based on framework
+  requirements. If using scaffolding (Next.js, etc.), let the scaffold generate the structure.
+- If dependency versions are specified, use those EXACT versions — do not upgrade or change them
+- If vuln_nature is "version_based": your ONLY job is to install the exact vulnerable
+  package version and create the minimal attack surface. Do NOT write custom vulnerable code.
+  The vulnerability is inherent in the framework at that version.
+- For version-based React/Next.js vulns: you MUST use scaffolding (npx create-next-app)
+  and pin the exact vulnerable versions in package.json after scaffolding.
 - Follow ALL generation rules, UI requirements, and flag protection rules above
 </writeup_context>
 {% endif %}

@@ -66,8 +66,25 @@ def render_system_prompt(
             if not framework:
                 framework = _fuzzy_get(ts, "framework", "fw", "web_framework")
 
-        # Serialize the whole context blob for the AI prompt
-        writeup_context = json.dumps(ctx, indent=2, default=str)
+        # Build a clean context for the AI prompt — strip raw article text
+        clean_ctx = {k: v for k, v in ctx.items() if k != "source_content"}
+
+        # If condensed_context exists, promote it to top-level visibility
+        cc = clean_ctx.get("condensed_context")
+        if cc and isinstance(cc, dict):
+            # Build a human-readable header from condensed_context
+            cc_lines = [
+                "=== BUILD INSTRUCTIONS (from writeup analysis) ===",
+                f"Vulnerability: {cc.get('what_the_vuln_is', 'N/A')}",
+                f"Setup: {cc.get('how_to_set_it_up', 'N/A')}",
+                f"Affected versions: {cc.get('affected_versions', 'N/A')}",
+                f"Exploitation: {cc.get('exploitation_steps', 'N/A')}",
+                "=== END BUILD INSTRUCTIONS ===",
+                "",
+            ]
+            writeup_context = "\n".join(cc_lines) + "\n" + json.dumps(clean_ctx, indent=2, default=str)
+        else:
+            writeup_context = json.dumps(clean_ctx, indent=2, default=str)
 
     # ── Catalog defaults (only for skill-based mode) ──
     if not language and spec.get("vuln_type"):

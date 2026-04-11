@@ -349,6 +349,18 @@ class ReActAgent:
             vuln_nature = ctx.get("vuln_nature", "")
             vulnerable_pkg = ctx.get("vulnerable_package", {})
             setup_instructions = ctx.get("setup_instructions", "")
+            condensed = ctx.get("condensed_context", {})
+            vuln_summary = ctx.get("vuln_summary", "")
+            attack_vector = ctx.get("attack_vector", "")
+
+            # ── Surface condensed_context prominently ──
+            if condensed and isinstance(condensed, dict):
+                vuln_nature_info += "\n── BUILD INSTRUCTIONS ──\n"
+                for key, val in condensed.items():
+                    if val:
+                        label = key.replace("_", " ").title()
+                        vuln_nature_info += f"• {label}: {val}\n"
+                vuln_nature_info += "── END BUILD INSTRUCTIONS ──\n"
 
             if vuln_nature:
                 vuln_nature_info += f"\nVulnerability nature: {vuln_nature}\n"
@@ -362,6 +374,25 @@ class ReActAgent:
                     vuln_nature_info += f"Note: {pkg_note}\n"
             if setup_instructions:
                 vuln_nature_info += f"Setup instructions: {setup_instructions}\n"
+            if attack_vector:
+                vuln_nature_info += f"Attack vector: {attack_vector}\n"
+
+            # ── VERSION-BASED: Override research_goal with strict instructions ──
+            if vuln_nature == "version_based" and vulnerable_pkg:
+                pkg_name = vulnerable_pkg.get("name", "unknown")
+                pkg_ver = vulnerable_pkg.get("vulnerable_version", "unknown")
+                vuln_nature_info += (
+                    f"\n🚨 CRITICAL: This is a VERSION-BASED vulnerability.\n"
+                    f"The vulnerability exists IN {pkg_name}@{pkg_ver} itself.\n"
+                    f"You do NOT need to write any custom vulnerable code.\n"
+                    f"Your job is:\n"
+                    f"  1. Install {pkg_name}@{pkg_ver} (use scaffolding for complex frameworks)\n"
+                    f"  2. Create the minimal attack surface ({setup_instructions or 'see condensed_context'})\n"
+                    f"  3. Put the flag in /flag.txt inside the container\n"
+                    f"  4. The exploit will use the framework's own vulnerability to achieve RCE\n"
+                    f"Do NOT fall back to XSS, SQLi, or any other generic vulnerability.\n"
+                    f"Do NOT create a plain Express app — use the correct framework.\n"
+                )
 
         return [
             {"role": "system", "content": self.system_prompt},
