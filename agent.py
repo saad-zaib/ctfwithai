@@ -234,9 +234,9 @@ def get_phase_transition_message(
     checkpoint: Checkpoint,
     new_phase: str,
 ) -> dict:
-    """Returns a message to guide the LLM at phase transitions without wiping history."""
     spec = checkpoint.spec
     port = spec.get("assigned_port", 3000)
+    lab_id = spec.get("lab_id", "unknown")
 
     phase_briefs = {
         AgentPhase.BUILD: (

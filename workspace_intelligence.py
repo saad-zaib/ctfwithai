@@ -425,7 +425,10 @@ class CrossReferenceEngine:
                 parts = stripped.split()
                 if len(parts) < 2:
                     continue
-                # Filter out flags (--from=builder, --chown=...)
+                # Skip multi-stage copies entirely
+                if any(p.lower().startswith("--from=") for p in parts):
+                    continue
+                # Filter out flags (--chown=...)
                 sources = [
                     p for p in parts[1:-1]
                     if not p.startswith("--") and p not in (".", "./")
@@ -470,9 +473,8 @@ class CrossReferenceEngine:
                 # A file target has a dot extension and isn't a flag or system path
                 if ("." in part
                         and not part.startswith("-")
-                        and not part.startswith("/usr")
-                        and not part.startswith("/bin")
-                        and not part.startswith("/etc")
+                        and not part.startswith("/")
+                        and not part.endswith(".jar")
                         and part not in (".", "./")):
                     targets.append(part)
         except Exception:
