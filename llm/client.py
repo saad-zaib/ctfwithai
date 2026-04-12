@@ -195,6 +195,10 @@ def _call_ollama(
         },
     }
 
+    # Ensure memory-safe timeout fallback based on system configured timeout bound
+    timeout_duration = float(LLM_TIMEOUT) if LLM_TIMEOUT else 1800.0
+    timeout = httpx.Timeout(timeout_duration)
+
     # ── Prompt size diagnostics ──────────────────────────────────────────
     total_prompt_chars = sum(len(m.get("content", "")) for m in messages)
     est_prompt_tokens = total_prompt_chars // 4
