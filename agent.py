@@ -635,6 +635,20 @@ class ReActAgent:
                 # ── DONE signal ───────────────────────────────────────────────
                 if tool_name.upper() == "DONE":
                     cp = self.checkpoint
+                    summary_text = args.get("summary", "")
+                    
+                    # Allow INFEASIBLE to bypass deploy gate — the AI is saying it's impossible
+                    is_infeasible = "INFEASIBLE" in summary_text.upper()
+                    if is_infeasible:
+                        logger.info(f"[Agent] Lab marked INFEASIBLE after {iteration} iterations")
+                        return {
+                            "status":     "failed",
+                            "lab_id":     self.lab_id,
+                            "iterations": iteration,
+                            "reason":     summary_text,
+                            "summary":    summary_text,
+                        }
+                    
                     missing = []
                     if self.flag and not self._flag_exists_in_workspace():
                         missing.append(
@@ -664,7 +678,9 @@ class ReActAgent:
                             advice = (
                                 "\n\nIf previous deploy attempts failed, diagnose the root cause "
                                 "using any available tool (web_search, docker_logs, read_file, etc.) "
-                                "rather than blindly retrying the same approach."
+                                "rather than blindly retrying the same approach.\n"
+                                "If you believe this lab is genuinely impossible to build, call "
+                                'DONE with summary starting with "INFEASIBLE: ..." to exit.'
                             )
                         messages.append({
                             "role": "user",
@@ -766,6 +782,32 @@ class ReActAgent:
                 # ── Stall detector: consecutive writes without building ───────
                 if tool_name in ("write_file", "append_file", "patch_file"):
                     consecutive_writes += 1
+                    
+                    # Track per-file rewrites across ALL phases (not just deploy)
+                    if not is_error:
+                        target_path = args.get("path", "")
+                        _all_phase_rewrites = getattr(self, '_all_phase_rewrites', {})
+                        _all_phase_rewrites[target_path] = _all_phase_rewrites.get(target_path, 0) + 1
+                        self._all_phase_rewrites = _all_phase_rewrites
+                        file_count = _all_phase_rewrites[target_path]
+                        
+                        # Fire warning if same file rewritten 4+ times in ANY phase
+                        if file_count >= 4 and file_count % 3 == 1:  # fire at 4, 7, 10...
+                            messages.append({
+                                "role": "user",
+                                "content": (
+                                    f"[AGENT GUIDANCE]\n"
+                                    f"⚠️ You've rewritten '{target_path}' {file_count} times. "
+                                    f"STOP and reconsider your approach:\n"
+                                    f"  • Is '{target_path}' actually the file that needs fixing?\n"
+                                    f"  • Could the error be in a DIFFERENT file (e.g., Dockerfile, config)?\n"
+                                    f"  • Did you try docker_build to test your changes?\n"
+                                    f"  • Use docker_exec or docker_logs to see what's actually wrong.\n"
+                                    f"Do NOT keep rewriting the same file without testing or diagnosing."
+                                ),
+                            })
+                            logger.warning(f"[Agent] Same file '{target_path}' rewritten {file_count} times")
+                    
                     if consecutive_writes >= 3 and self.checkpoint.phase == AgentPhase.DEPLOY:
                         # Track how many times the stall warning has fired
                         _stall_count = getattr(self, '_stall_fire_count', 0) + 1
