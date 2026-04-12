@@ -105,6 +105,36 @@ MANDATORY PROCESS:
    - FINALLY: Verify the base image (Node, Python, Java version) supports both
 </version_compat_rules>
 
+<environment_research>
+ENVIRONMENT VERIFICATION — before writing Dockerfile:
+When you plan your Docker setup, verify these assumptions BEFORE writing:
+
+1. BASE IMAGE EXISTS: The exact Docker image tag you plan to use (e.g., maven:3.8.6-openjdk-17,
+   node:18-alpine, python:3.9-slim) must actually exist on Docker Hub.
+   If you are not 100% certain, verify it first. Common pitfalls:
+   - Official OpenJDK images were deprecated — use eclipse-temurin instead
+   - Python "slim" tags use specific naming conventions
+   - Node.js major versions may not have all variant tags
+   - Multi-stage builds need BOTH base images to be valid
+
+2. LANGUAGE VERSION RESTRICTIONS: Modern language versions often add security defaults
+   that block exploitation. Check if the vulnerability requires an older runtime:
+   - Java 17+ blocks remote JNDI class loading by default (affects Log4Shell)
+   - Python 3.12 removed the `cgi` module (affects CGI-based vulns)
+   - Node.js 18+ has stricter module resolution
+
+3. FRAMEWORK DEFAULTS: Many frameworks add security middleware by default in newer versions.
+   If you're building a vulnerability lab, check whether the framework version you chose
+   has protections that need to be explicitly disabled.
+
+4. DEPENDENCY BRIDGES: Some frameworks override vulnerable libraries with safe alternatives.
+   Example: Spring Boot's spring-boot-starter-web uses Logback by default, overriding Log4j.
+   You must explicitly exclude these defaults when building vulnerability labs.
+
+Use ANY tool to verify these: web_search, run_bash, docker_exec, or your own knowledge.
+The goal is to catch environment issues BEFORE the first docker_build.
+</environment_research>
+
 <ui_requirements>
 MANDATORY WEB UI:
 You are building WEB vulnerabilities — users interact through a BROWSER, not curl/API tools.
@@ -273,27 +303,29 @@ EXECUTION STRATEGY:
 
 DEBUGGING RULES:
 ⚡ RULE #1: INSPECT BEFORE YOU FIX. Never rewrite a Dockerfile or config blindly.
-   Use docker_exec to look inside the container FIRST:
-   - docker_exec(container="<lab_id>-<service>-1", cmd="cat package.json")
-   - docker_exec(container="<lab_id>-<service>-1", cmd="ls node_modules/.bin/")
-   - docker_exec(container="<lab_id>-<service>-1", cmd="ls -la /app/")
-   - docker_exec(container="<lab_id>-<service>-1", cmd="node -e 'console.log(require(\"next/package.json\").version)'")
+   Use any diagnostic tool that fits your tech stack:
+   - docker_exec(container="<lab_id>-<service>-1", cmd="ls -la /app/") — verify file structure
+   - docker_exec(container="...", cmd="cat <config_file>") — inspect configuration files
+   - docker_logs — read startup errors and crash messages
+   - web_search — look up unfamiliar errors or find correct package versions
+   - read_file — review what you actually wrote vs what you intended
 
 CONTAINER DIAGNOSTIC CHECKLIST (use when service fails to start):
 1. docker_logs  — read the error message carefully
-2. docker_exec(cmd="cat package.json") — verify installed dependencies
-3. docker_exec(cmd="ls node_modules/.bin/") — verify binaries exist
-4. docker_exec(cmd="ls -la /app/") — verify file structure matches expectations
-5. docker_exec(cmd="cat /flag.txt 2>/dev/null || echo 'flag missing'") — verify flag
+2. docker_exec(cmd="ls -la /app/") — verify file structure matches expectations 
+3. docker_exec(cmd="cat <your_config_file>") — verify installed dependencies
+4. docker_exec(cmd="cat /flag.txt 2>/dev/null || echo 'flag missing'") — verify flag
+5. web_search if the error message is unfamiliar — find the correct fix
 
 SPECIFIC ERROR PATTERNS:
-- "command not found" (e.g., "next: not found"):
-  → docker_exec: check if package.json has the dependency, check node_modules/.bin/
-  → If missing: fix the Dockerfile install step ONLY, don't rewrite everything
-- npm install fails: the ERROR message shows the exact issue — fix that specific version
+- "image not found" / "manifest unknown" / "pull access denied":
+  → The Docker base image tag doesn't exist. Use web_search to find valid tags.
+- "command not found" (e.g., "next: not found", "mvn: not found"):
+  → docker_exec: check if the tool is installed, check PATH
+- Package install fails: the ERROR message shows the exact issue — fix that specific version
 - Dependency unavailable: use web_search to verify, find alternative or report INFEASIBLE
-- Service doesn't start: docker_exec to check config files, env vars, ports
-- NEVER rewrite the entire Dockerfile more than TWICE without using docker_exec to diagnose
+- Service doesn't start: docker_logs + docker_exec to check config, env vars, ports
+- NEVER rewrite the entire Dockerfile more than TWICE without diagnosing the root cause
 - NEVER rewrite all files when only one line needs fixing
 
 WORKSPACE AWARENESS:

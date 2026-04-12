@@ -71,29 +71,30 @@ PHASE_TRANSITIONS = {
 
 PHASE_GOALS = {
     "research": (
-        "Use web_search to research the exploit technique, then start "
-        "writing files with write_file."
+        "GOAL: Understand the vulnerability and plan the implementation.\n"
+        "All tools are available. Common actions: web_search for documentation, "
+        "save_note to remember findings. When ready, start writing files."
     ),
     "build": (
-        "Write all required files using write_file. "
-        "You may use web_search at any time to look up documentation, "
-        "verify dependency versions, or research correct syntax."
+        "GOAL: Write all application files needed for the lab.\n"
+        "All tools are available. Use whatever helps — web_search for docs or "
+        "version info, read_file to review what you wrote, check_syntax to validate. "
+        "When all files are ready, proceed to build and deploy."
     ),
     "audit": (
-        "AUDIT PHASE: Re-read all written files and check for unintended flag exposure.\n"
-        "Look for: flag in static files, HTML comments, client-side JS, error messages, "
-        "or API endpoints that return the flag without exploitation.\n"
-        "If issues found, fix them with write_file. Then proceed to deploy."
+        "GOAL: Verify the flag is not accidentally exposed before deploying.\n"
+        "All tools are available. Read your source files and check that the flag "
+        "cannot be obtained without exploiting the vulnerability. Fix any issues found."
     ),
     "deploy": (
-        "Deploy in this EXACT order:\n"
-        "1. docker_build(context_path=\".\")  — build image first\n"
-        "2. docker_up(compose_file=\".\")     — start containers\n"
-        "3. wait_for_service                  — wait for port\n"
-        "4. docker_logs                       — check for errors/warnings\n"
-        "5. http_request to /                 — confirm service responds\n"
-        "6. DONE\n"
-        "If errors at any step: DIAGNOSE with docker_exec FIRST, then fix the specific issue and restart from step 1."
+        "GOAL: Build the Docker image, start containers, and verify the service runs.\n"
+        "All tools are available. The general sequence is:\n"
+        "  docker_build → docker_up → wait_for_service → docker_logs → http_request → DONE\n"
+        "But if ANY step fails, use YOUR JUDGMENT to pick the right recovery approach:\n"
+        "  - Image/tag not found? Research correct tags or use a different base image.\n"
+        "  - Build error? Read logs, inspect files, search for solutions.\n"
+        "  - Service won't start? Check logs, inspect container, review config.\n"
+        "There is no fixed debugging sequence — analyze the error and choose wisely."
     ),
 }
 
@@ -241,21 +242,15 @@ def get_phase_transition_message(
     phase_briefs = {
         AgentPhase.BUILD: (
             f"[BUILD PHASE]\n"
-            f"Research is complete. Now write ALL required files:\n"
-            f"  write_file(path=\"package.json\", content=\"...\")\n"
-            f"  write_file(path=\"server.js\", content=\"...\")  ← embed flag here\n"
-            f"  write_file(path=\"Dockerfile\", content=\"...\")\n"
-            f"  write_file(path=\"docker-compose.yml\", content=\"...\")\n\n"
+            f"Research is complete. Now write ALL required files for your lab.\n\n"
             f"Flag to embed in source: {spec.get('flag', '')}\n"
             f"Vulnerability: {spec.get('vuln_type', '')}\n\n"
-            f"CRITICAL: The system has securely assigned host port {port} for your lab.\n"
-            f"In your docker-compose.yml, you MUST strictly map this port using `{port}:<your_internal_port>`.\n"
-            f"Do NOT use any other host port. "
-            f"Write files directly using write_file. "
-            f"You may use web_search at any time if you need documentation.\n\n"
-            f"IMPORTANT — WEB UI: This is a web vulnerability lab. Every user-facing endpoint "
-            f"MUST return HTML pages (with inline CSS styling), NOT JSON. "
-            f"Include HTML forms for user input (login, search, etc.) and a result/dashboard page."
+            f"CRITICAL: The system has assigned host port {port} for your lab.\n"
+            f"In docker-compose.yml, you MUST use `{port}:<your_internal_port>` for port mapping.\n\n"
+            f"All tools are available — use web_search to verify package versions or Docker \n"
+            f"image tags, check_syntax to validate code, read_file to review, etc.\n\n"
+            f"IMPORTANT — WEB UI: Every user-facing endpoint MUST return HTML pages "
+            f"(with inline CSS styling), NOT JSON. Include HTML forms for user input."
         ),
         AgentPhase.AUDIT: (
             f"[AUDIT PHASE]\n"
@@ -272,36 +267,24 @@ def get_phase_transition_message(
         ),
         AgentPhase.DEPLOY: (
             f"[DEPLOY PHASE]\n"
-            f"All files written. Deploy and verify the lab IN THIS EXACT ORDER:\n\n"
-            f"CRITICAL: The system has assigned host port {port} for your lab.\n"
-            f"If docker-compose.yml does not exist yet, create it now.\n"
-            f"In docker-compose.yml you MUST use `{port}:<container_port>` for port mapping.\n"
-            f"Do NOT use any other host port (not 3000, not 3001, etc.).\n\n"
-            f"  STEP 1: Ensure docker-compose.yml exists with ports: \"{port}:<internal_port>\"\n"
-            f"  STEP 2: docker_build(context_path=\'.\')"
-            f"  -> build image, catch errors early\n"
-            f"  STEP 3: docker_up(compose_file=\'.\')"
-            f"     -> start containers\n"
-            f"  STEP 4: wait_for_service(url=\'http://localhost:{port}\', timeout=30)\n"
-            f"  STEP 5: docker_logs(container=\'{lab_id}-<service>-1\', tail=50) -> CHECK FOR ERRORS\n"
-            f"          - If errors: DIAGNOSE with docker_exec BEFORE rewriting files\n"
-            f"          - IGNORE all warnings (Docker version warnings, npm deprecation, etc.)\n"
-            f"  STEP 5b (if errors): DIAGNOSE with docker_exec:\n"
-            f"          docker_exec(container=\'{lab_id}-<service>-1\', cmd=\'cat package.json\')\n"
-            f"          docker_exec(container=\'...\', cmd=\'ls node_modules/.bin/\')\n"
-            f"          docker_exec(container=\'...\', cmd=\'ls -la /app/\')\n"
-            f"          → Fix ONLY the specific issue found, then restart from STEP 2\n"
-            f"  STEP 6: http_request(url=\'http://localhost:{port}/\', method=\'GET\')\n"
-            f"          -> Any HTTP response (even 404) confirms the service is alive\n"
-            f"  STEP 7: Call DONE\n\n"
+            f"All files written. Build, deploy, and verify the lab.\n\n"
+            f"CRITICAL: Host port {port} is assigned. docker-compose.yml MUST use `{port}:<container_port>`.\n\n"
+            f"General deployment flow:\n"
+            f"  docker_build → docker_up → wait_for_service → docker_logs → http_request → DONE\n\n"
+            f"If ANY step fails, you have FULL ACCESS to every tool:\n"
+            f"  • Research: web_search (look up Docker tags, error messages, correct versions)\n"
+            f"  • Inspect:  docker_exec, docker_logs, read_file (see what's actually happening)\n"
+            f"  • Diagnose: check_syntax, list_files (find issues in your workspace)\n"
+            f"  • Fix:      write_file, patch_file (targeted repairs — not blind rewrites)\n"
+            f"  • Verify:   run_bash, http_request (test your fixes)\n\n"
             f"Container name pattern: {lab_id}-<service_name>-1\n"
-            f"(service_name is usually 'web' or 'app' — check your docker-compose.yml)\n\n"
-            f"Do NOT skip any step. Do NOT attempt to exploit the vulnerability.\n"
+            f"(service_name comes from your docker-compose.yml)\n\n"
+            f"Do NOT blindly rewrite files without understanding the error.\n"
+            f"Do NOT attempt to exploit the vulnerability.\n"
             f"Files ready: {', '.join(checkpoint.built)}\n"
-            + (f"\n⚠️ LAST ERROR (from previous phase): {checkpoint.errors[-1]}\n"
-               f"This error has likely been fixed already. Proceed to docker_build immediately to verify."
+            + (f"\n⚠️ LAST ERROR: {checkpoint.errors[-1]}\n"
                if checkpoint.errors else
-               f"\nNo previous errors. Proceed to docker_build immediately.")
+               f"\nNo previous errors. Proceed to docker_build.")
         ),
     }
 
@@ -345,7 +328,11 @@ class ReActAgent:
         vuln_label = self.spec.get("vuln_type") or "the vulnerability described in the writeup context"
         research_goal = (
             PHASE_GOALS["research"] if not self.skill_content
-            else "The skill blueprint above has all the info you need. Skip web_search and go directly to write_file."
+            else (
+                "The skill blueprint above provides the vulnerability pattern. "
+                "You may still use web_search to verify Docker image tags, package versions, "
+                "or framework compatibility before writing files. All tools remain available."
+            )
         )
 
         # ── Extract vuln_nature info from context (generalist mode) ────────
@@ -651,26 +638,37 @@ class ReActAgent:
                     missing = []
                     if self.flag and not self._flag_exists_in_workspace():
                         missing.append(
-                            f"flag '{self.flag}' not found in any source file — "
-                            f"fix server.js/app.js to seed the flag, then redeploy"
+                            f"flag '{self.flag}' not found in any workspace file — "
+                            f"ensure the flag is embedded in your application source or a flag.txt file"
                         )
-                    if not cp.logs_checked:
+                    if not cp.docker_upped:
                         missing.append(
-                            "docker_logs not called yet — "
-                            "call docker_logs to verify no errors before declaring done"
+                            "The lab has NOT been deployed yet. "
+                            "You must docker_build and docker_up before calling DONE."
                         )
-                    if not cp.http_confirmed:
+                    elif not cp.logs_checked:
                         missing.append(
-                            "http_request not called yet — "
-                            f"call http_request(url=\"http://localhost:{cp.port}/\", method=\"GET\") "
-                            f"to confirm the service responds (any HTTP status is OK)"
+                            "docker_logs not called — verify no startup errors before declaring done"
+                        )
+                    if cp.docker_upped and not cp.http_confirmed:
+                        missing.append(
+                            f"http_request not called — confirm the service responds at "
+                            f"http://localhost:{cp.port}/"
                         )
                     if missing:
                         logger.warning(f"[Agent] DONE rejected — missing steps: {missing}")
                         steps_text = "\n".join(f"  - {m}" for m in missing)
+                        # Add context-aware advice
+                        advice = ""
+                        if not cp.docker_upped:
+                            advice = (
+                                "\n\nIf previous deploy attempts failed, diagnose the root cause "
+                                "using any available tool (web_search, docker_logs, read_file, etc.) "
+                                "rather than blindly retrying the same approach."
+                            )
                         messages.append({
                             "role": "user",
-                            "content": f"[AGENT GUIDANCE]\nDONE rejected. Complete these missing steps first:\n{steps_text}",
+                            "content": f"[AGENT GUIDANCE]\nDONE rejected. Complete these first:\n{steps_text}{advice}",
                         })
                         should_continue = True
                         break
@@ -688,14 +686,16 @@ class ReActAgent:
                 
                 if tool_name == "write_file" and "docker-compose" in args.get("path", ""):
                     content = args.get("content", "")
-                    if f'"{assigned}:' not in content and f"'{assigned}:" not in content and f" {assigned}:" not in content:
+                    _port_warned = getattr(self, '_port_warned', False)
+                    if not _port_warned and f'"{assigned}:' not in content and f"'{assigned}:" not in content and f" {assigned}:" not in content:
+                        self._port_warned = True
                         messages.append({
                             "role": "user",
                             "content": (
                                 f"[AGENT GUIDANCE]\n"
                                 f"⚠️ WARNING: Your docker-compose.yml doesn't seem to map "
                                 f"the assigned port {assigned}. You MUST use '{assigned}:<internal_port>' "
-                                f"in the ports section. If you just wrote the wrong port, fix it immediately."
+                                f"in the ports section."
                             ),
                         })
 
@@ -767,17 +767,38 @@ class ReActAgent:
                 if tool_name in ("write_file", "append_file", "patch_file"):
                     consecutive_writes += 1
                     if consecutive_writes >= 3 and self.checkpoint.phase == AgentPhase.DEPLOY:
-                        stall_msg = (
-                            f"[AGENT GUIDANCE]\n"
-                            f"⚠️ STALL DETECTED: You have rewritten files {consecutive_writes} times "
-                            f"without a successful deploy. STOP writing and DIAGNOSE first:\n"
-                            f"  1. docker_exec(container=\"{self.lab_id}-app-1\", cmd=\"cat package.json\")\n"
-                            f"  2. docker_exec(container=\"{self.lab_id}-app-1\", cmd=\"ls node_modules/.bin/\")\n"
-                            f"  3. docker_exec(container=\"{self.lab_id}-app-1\", cmd=\"ls -la /app/\")\n"
-                            f"Understand what's ACTUALLY inside the container before making changes."
-                        )
+                        # Track how many times the stall warning has fired
+                        _stall_count = getattr(self, '_stall_fire_count', 0) + 1
+                        self._stall_fire_count = _stall_count
+                        
+                        if _stall_count >= 3:
+                            stall_msg = (
+                                f"[AGENT GUIDANCE]\n"
+                                f"🚨 PERSISTENT STALL (warning #{_stall_count}): You have rewritten files "
+                                f"{consecutive_writes} more times without a successful deploy.\n"
+                                f"Your current approach is fundamentally not working.\n"
+                                f"Consider calling DONE with an INFEASIBLE summary if this lab cannot be built."
+                            )
+                        elif _stall_count >= 2:
+                            stall_msg = (
+                                f"[AGENT GUIDANCE]\n"
+                                f"⚠️ STALL DETECTED AGAIN (warning #{_stall_count}): Still rewriting files "
+                                f"without success. Try a completely DIFFERENT approach — different base image, "
+                                f"different framework version, or a simpler architecture."
+                            )
+                        else:
+                            stall_msg = (
+                                f"[AGENT GUIDANCE]\n"
+                                f"⚠️ STALL DETECTED: You have rewritten files {consecutive_writes} times "
+                                f"without a successful deploy. STOP writing and DIAGNOSE first.\n"
+                                f"You have these tools available — pick what fits:\n"
+                                f"  • Research: web_search (look up correct versions, Docker tags, errors)\n"
+                                f"  • Inspect:  docker_exec, docker_logs, read_file (see what's happening)\n"
+                                f"  • Diagnose: check_syntax, list_files (find workspace issues)\n"
+                                f"Understand the root cause before making more changes."
+                            )
                         messages.append({"role": "user", "content": stall_msg})
-                        logger.warning(f"[Agent] Stall detected: {consecutive_writes} consecutive writes in deploy phase")
+                        logger.warning(f"[Agent] Stall detected (fire #{_stall_count}): {consecutive_writes} consecutive writes in deploy phase")
                         consecutive_writes = 0  # reset so it fires again if needed
                         
                     # Semantic circuit breaker for Dockerfile
@@ -787,17 +808,25 @@ class ReActAgent:
                         _file_rewrite_count[target_file] = _file_rewrite_count.get(target_file, 0) + 1
                         self.checkpoint._file_rewrite_count = _file_rewrite_count
                         
-                        if target_file == "Dockerfile" and _file_rewrite_count["Dockerfile"] >= 3:
+                        # Get last build error for context
+                        _last_build_err = ""
+                        if self.checkpoint.errors:
+                            _last_build_err = self.checkpoint.errors[-1][:200]
+                        
+                        if target_file == "Dockerfile" and _file_rewrite_count["Dockerfile"] >= 2:
                             messages.append({
                                 "role": "user",
                                 "content": (
                                     f"[AGENT GUIDANCE]\n"
-                                    f"🚨 CIRCUIT BREAKER: You've rewritten Dockerfile {_file_rewrite_count['Dockerfile']} times. "
-                                    f"STOP. Your Dockerfile approach is not working.\n"
-                                    f"Before writing it again, you MUST:\n"
-                                    f"1. docker_exec to inspect what's inside the current container\n"
-                                    f"2. Use docker_logs to check the exact crash\n"
-                                    f"3. Try a fundamentally DIFFERENT approach (e.g., skip complex scaffolding if it fails)"
+                                    f"🚨 CIRCUIT BREAKER: Dockerfile rewritten {_file_rewrite_count['Dockerfile']} times. "
+                                    f"Your current approach is not working.\n"
+                                    + (f"Last error: {_last_build_err}\n\n" if _last_build_err else "\n")
+                                    + f"STOP and choose the right recovery tool:\n"
+                                    f"  • web_search — look up the correct Docker image tag or error fix\n"
+                                    f"  • docker_exec — inspect what's inside the current container\n"
+                                    f"  • docker_logs — read the exact error from the last build/run\n"
+                                    f"  • read_file — review what you actually wrote\n"
+                                    f"Do NOT rewrite Dockerfile again without diagnosing the actual problem first."
                                 ),
                             })
                             _file_rewrite_count["Dockerfile"] = 0
@@ -848,12 +877,12 @@ class ReActAgent:
                             "role": "user",
                             "content": (
                                 f"[AGENT GUIDANCE]\n"
-                                f"Service timed out. Follow these diagnostic steps IN ORDER:\n"
-                                f"1. docker_logs(container=\"{container_name}\", tail=50)\n"
-                                f"2. docker_exec(container=\"{container_name}\", cmd=\"cat package.json\")\n"
-                                f"3. docker_exec(container=\"{container_name}\", cmd=\"ls node_modules/.bin/\")\n"
-                                f"4. docker_exec(container=\"{container_name}\", cmd=\"ls -la /app/\")\n"
-                                f"Fix ONLY the specific issue found. Do NOT rewrite the entire Dockerfile."
+                                f"Service timed out. Diagnose using any tool that fits:\n"
+                                f"  • docker_logs(container=\"{container_name}\", tail=50) — see startup errors\n"
+                                f"  • docker_exec(container=\"{container_name}\", cmd=\"ls -la /app/\") — check file structure\n"
+                                f"  • docker_exec(container=\"{container_name}\", cmd=\"cat <config_file>\") — inspect configs\n"
+                                f"  • web_search — look up the error if you don't recognize it\n"
+                                f"Analyze the error, then make a targeted fix. Do NOT blindly rewrite everything."
                             ),
                         })
 
@@ -875,11 +904,11 @@ class ReActAgent:
                                     f"[AGENT GUIDANCE]\n"
                                     f"🚨 CIRCUIT BREAKER: The SAME error has occurred {_identical_error_count} times "
                                     f"in a row. Your current approach is fundamentally broken.\n\n"
-                                    f"You MUST try a COMPLETELY DIFFERENT strategy:\n"
-                                    f"  - If a package version fails: use a different version or a different package entirely\n"
-                                    f"  - If a framework scaffold fails: switch to a simpler framework (e.g., plain Express)\n"
-                                    f"  - If a Dockerfile command fails: rewrite the entire Dockerfile with a different base image\n"
-                                    f"  - If a build error persists: delete the broken file and rewrite it from scratch\n\n"
+                                    f"STOP and pick a different recovery strategy. All tools available:\n"
+                                    f"  • Research: web_search (look up correct versions, alternative images, error fixes)\n"
+                                    f"  • Inspect:  docker_exec, docker_logs, read_file (understand what's actually wrong)\n"
+                                    f"  • Redesign: write_file with a COMPLETELY different approach (different base image, \n"
+                                    f"    different framework, simpler architecture)\n\n"
                                     f"Do NOT repeat the same fix. Change your approach NOW."
                                 ),
                             })
@@ -917,7 +946,9 @@ class ReActAgent:
         source_extensions = {
             ".js", ".py", ".sql", ".json", ".ts",
             ".rb", ".go", ".php", ".env", ".txt",
-            ".yml", ".yaml", ".sh"
+            ".yml", ".yaml", ".sh", ".xml", ".properties",
+            ".toml", ".ini", ".jsx", ".tsx", ".java",
+            ".html", ".ejs", ".pug", ".hbs",
         }
         try:
             workspace = Path(self.workspace)

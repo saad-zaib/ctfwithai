@@ -718,11 +718,23 @@ class RepeatFailureDetector:
         self.failure_history: list[dict] = []
         self.file_write_counts: dict[str, int] = {}
         self._total_errors: int = 0
+        # Cross-tool tracking: build failures regardless of intervening successes
+        self._build_failure_count: int = 0
+        self._recent_tools: list[dict] = []  # last N tool calls (success + failure)
 
     def record_tool_result(
         self, tool_name: str, args: dict, output: str, is_error: bool,
     ):
         """Record every tool execution for pattern analysis."""
+        # Track ALL recent tool calls (not just errors) for cross-tool patterns
+        self._recent_tools.append({
+            "tool": tool_name,
+            "is_error": is_error,
+            "snippet": output[:150],
+        })
+        if len(self._recent_tools) > 20:
+            self._recent_tools = self._recent_tools[-15:]
+
         if is_error:
             self._total_errors += 1
             self.failure_history.append({
@@ -734,6 +746,14 @@ class RepeatFailureDetector:
             # Keep history bounded
             if len(self.failure_history) > 30:
                 self.failure_history = self.failure_history[-20:]
+
+            # Track build failures specifically (cross-tool pattern)
+            if tool_name in ("docker_build", "docker_up"):
+                self._build_failure_count += 1
+        else:
+            # Only a SUCCESSFUL build resets the build failure counter
+            if tool_name in ("docker_build", "docker_up"):
+                self._build_failure_count = 0
 
         # Track file writes (success or error)
         if tool_name in ("write_file", "patch_file", "append_file"):
@@ -750,6 +770,17 @@ class RepeatFailureDetector:
         """
         guidance_parts = []
 
+        # ── Tool categories reminder (used in multiple patterns) ──────────
+        tool_categories = (
+            "You have these tool categories available — pick whichever fits:\n"
+            "  • Research: web_search (look up correct versions, Docker tags, error messages)\n"
+            "  • Inspect:  docker_exec, docker_logs, read_file (see what's actually happening)\n"
+            "  • Diagnose: check_syntax, search_code, list_files (find issues in your workspace)\n"
+            "  • Fix:      write_file, patch_file (targeted repairs — not blind rewrites)\n"
+            "  • Verify:   run_bash, http_request (test your fixes)\n"
+            "Analyze the error and choose the most appropriate tool."
+        )
+
         # ── Pattern 1: Same tool failing 3+ times consecutively ───────────
         if len(self.failure_history) >= 3:
             recent = self.failure_history[-3:]
@@ -759,14 +790,8 @@ class RepeatFailureDetector:
                 guidance_parts.append(
                     f"⚠️ PATTERN: '{tool}' has failed {len(recent)} consecutive "
                     f"times. Your current approach is not working.\n"
-                    f"Consider:\n"
-                    f"  1. Is the fundamental approach wrong? (e.g., trying to "
-                    f"install a package that doesn't exist on the registry)\n"
-                    f"  2. Are you missing a prerequisite file?\n"
-                    f"  3. Would a completely different design work better?\n"
-                    f"  4. Use web_search to look up the error message or "
-                    f"correct documentation.\n"
-                    f"Last error: '{recent[-1]['error_snippet'][:150]}'"
+                    f"Last error: '{recent[-1]['error_snippet'][:150]}'\n\n"
+                    f"{tool_categories}"
                 )
 
         # ── Pattern 2: Same file rewritten 4+ times ──────────────────────
@@ -789,13 +814,37 @@ class RepeatFailureDetector:
                     "🚨 PERSISTENT FAILURE: You have encountered many errors "
                     "and rewritten files multiple times. If you believe this "
                     "lab CANNOT be generated because an external dependency is "
-                    "unavailable (package removed from registry, service "
-                    "offline, etc.), you may call:\n"
+                    "unavailable (package removed from registry, Docker image "
+                    "doesn't exist, service offline, etc.), you may call:\n"
                     '  <tool>DONE</tool>\n'
                     '  <args>{"summary": "INFEASIBLE: [explain why this lab '
                     'cannot be generated]"}</args>\n\n'
-                    "The system will report this to the user with your "
-                    "explanation. Only do this if genuinely impossible."
+                    "Only do this if genuinely impossible."
+                )
+
+        # ── Pattern 4: Cross-tool build-write loop ────────────────────────
+        # docker_build fails → write_file → docker_build fails → write_file ...
+        # The write_file succeeds, hiding the loop from Pattern 1.
+        if self._build_failure_count >= 2:
+            # Check if we're in a build-write-build-write pattern
+            recent_6 = self._recent_tools[-8:] if len(self._recent_tools) >= 6 else self._recent_tools
+            build_fails = [
+                t for t in recent_6
+                if t["tool"] in ("docker_build", "docker_up") and t["is_error"]
+            ]
+            writes_between = [
+                t for t in recent_6
+                if t["tool"] in ("write_file", "patch_file") and not t["is_error"]
+            ]
+            if len(build_fails) >= 2 and len(writes_between) >= 1:
+                last_err = build_fails[-1]["snippet"][:150] if build_fails else ""
+                guidance_parts.append(
+                    f"⚠️ BUILD-WRITE LOOP DETECTED: docker_build/docker_up has failed "
+                    f"{self._build_failure_count} times. You are rewriting files between "
+                    f"attempts, but the error keeps recurring.\n"
+                    f"Last build error: '{last_err}'\n\n"
+                    f"STOP rewriting files and DIAGNOSE the root cause first.\n"
+                    f"{tool_categories}"
                 )
 
         return "\n\n".join(guidance_parts) if guidance_parts else None
