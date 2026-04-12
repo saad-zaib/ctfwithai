@@ -526,16 +526,24 @@ class ReActAgent:
             messages = manage_context(messages, self.checkpoint)
 
             # ── LLM input debug ──────────────────────────────────────────────
-            logger.debug(f"\n{'='*60}")
-            logger.debug(f"[LLM INPUT] Iteration {iteration} — {len(messages)} messages")
+            total_chars = sum(len(m.get("content", "")) for m in messages)
+            est_tokens = total_chars // 4  # rough estimate: 1 token ≈ 4 chars
+            logger.info(
+                f"[Agent] 📊 LLM INPUT STATS — iter {iteration}: "
+                f"{len(messages)} msgs, {total_chars:,} chars, ~{est_tokens:,} est tokens"
+            )
+            # Log per-message sizes to find bloated messages
             for i, m in enumerate(messages):
-                preview = m.get("content", "")
-                if len(preview) > 300:
-                    preview = preview[:300] + "...[truncated]"
-                logger.debug(f"  [{i}] {m['role'].upper()}: {preview}")
-            logger.debug(f"{'='*60}")
+                msg_len = len(m.get("content", ""))
+                preview = m.get("content", "")[:150].replace("\n", " ")
+                if msg_len > 2000:
+                    logger.info(f"  [{i}] {m['role'].upper()}: {msg_len:,} chars — {preview}...")
+                else:
+                    logger.debug(f"  [{i}] {m['role'].upper()}: {msg_len:,} chars — {preview}")
 
             # ── LLM call ─────────────────────────────────────────────────────
+            import time as _time
+            _llm_start = _time.time()
             try:
                 response = call_llm(
                     system_prompt=self.system_prompt,
@@ -544,9 +552,18 @@ class ReActAgent:
                     max_tokens=LLM_MAX_TOKENS,
                     conversation=messages,
                 )
+                _llm_elapsed = _time.time() - _llm_start
+                logger.info(
+                    f"[Agent] ✅ LLM responded in {_llm_elapsed:.1f}s — "
+                    f"{len(response)} chars output"
+                )
                 logger.debug(f"[LLM OUTPUT] Iteration {iteration}:\n{response}")
             except Exception as e:
-                logger.error(f"[Agent] LLM call failed: {e}")
+                _llm_elapsed = _time.time() - _llm_start
+                logger.error(
+                    f"[Agent] ❌ LLM call FAILED after {_llm_elapsed:.1f}s: "
+                    f"{type(e).__name__}: {e}"
+                )
                 self.checkpoint.record_error(f"LLM error: {e}")
                 messages.append({
                     "role": "user",
