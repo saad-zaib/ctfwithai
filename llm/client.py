@@ -195,39 +195,23 @@ def _call_ollama(
         },
     }
 
-    # Ensure memory-safe timeout fallback based on system configured timeout bound
-    timeout_duration = float(LLM_TIMEOUT) if LLM_TIMEOUT else 1800.0
-    timeout = httpx.Timeout(timeout_duration)
-
-    # ── Prompt size diagnostics ──────────────────────────────────────────
-    total_prompt_chars = sum(len(m.get("content", "")) for m in messages)
-    est_prompt_tokens = total_prompt_chars // 4
-    num_ctx = payload["options"]["num_ctx"]
     logger.info(
-        f"📊 OLLAMA PROMPT STATS: "
-        f"model={model_name}, msgs={len(messages)}, "
-        f"prompt_chars={total_prompt_chars:,}, ~est_tokens={est_prompt_tokens:,}, "
-        f"num_ctx={num_ctx}, timeout={timeout_duration}s"
+        f"Ollama request: model={model_name}, msgs={len(messages)} "
+        f"(Infinite Timeout — waiting for first token...)"
     )
-    if est_prompt_tokens > num_ctx * 0.8:
-        logger.warning(
-            f"⚠️ PROMPT MAY EXCEED CONTEXT WINDOW! "
-            f"Estimated tokens (~{est_prompt_tokens:,}) is near or above num_ctx ({num_ctx}). "
-            f"This can cause Ollama to hang or crash."
-        )
 
     print(f"\n{'─'*70}", flush=True)
     print(f"🤖 QWEN STREAMING [{model_name}]:", flush=True)
-    print(f"   📊 prompt: ~{est_prompt_tokens:,} tokens | ctx: {num_ctx} | timeout: {timeout_duration}s", flush=True)
     print(f"{'─'*70}", flush=True)
 
     full_text = []
     in_tokens = 0
     out_tokens = 0
-    first_token_time = None
-    call_start_time = time.time()
 
     # Ensure memory-safe timeout fallback based on system configured timeout bound
+    timeout_duration = float(LLM_TIMEOUT) if LLM_TIMEOUT else 1800.0
+    timeout = httpx.Timeout(timeout_duration)
+    
     with httpx.Client(timeout=timeout) as client:
         # We MUST use iter_bytes() to avoid buffering issues waiting for newlines
         with client.stream("POST", url, json=payload) as resp:
@@ -256,18 +240,6 @@ def _call_ollama(
 
                     token = chunk.get("message", {}).get("content", "")
                     if token:
-                        if first_token_time is None:
-                            first_token_time = time.time()
-                            prompt_eval_secs = first_token_time - call_start_time
-                            print(
-                                f"\n   ⏱️ First token after {prompt_eval_secs:.1f}s "
-                                f"(prompt evaluation time)",
-                                flush=True,
-                            )
-                            logger.info(
-                                f"⏱️ FIRST TOKEN after {prompt_eval_secs:.1f}s "
-                                f"(prompt eval phase complete)"
-                            )
                         sys.stdout.write(token)
                         sys.stdout.flush()
                         full_text.append(token)
@@ -276,7 +248,6 @@ def _call_ollama(
                         in_tokens  = chunk.get("prompt_eval_count", 0)
                         out_tokens = chunk.get("eval_count", 0)
                         eval_dur   = chunk.get("eval_duration", 0) / 1e9
-                        prompt_eval_dur = chunk.get("prompt_eval_duration", 0) / 1e9
                         total_dur  = chunk.get("total_duration", 0) / 1e9
                         tok_rate   = out_tokens / max(eval_dur, 0.001)
                         print(f"\n{'─'*70}", flush=True)
@@ -284,17 +255,6 @@ def _call_ollama(
                             f"✅ Done — in: {in_tokens} tok | out: {out_tokens} tok | "
                             f"{tok_rate:.1f} tok/s | total: {total_dur:.1f}s",
                             flush=True,
-                        )
-                        print(
-                            f"   📊 Prompt eval: {prompt_eval_dur:.1f}s ({in_tokens} tokens) | "
-                            f"Generation: {eval_dur:.1f}s ({out_tokens} tokens)",
-                            flush=True,
-                        )
-                        logger.info(
-                            f"📊 LLM TIMING: prompt_eval={prompt_eval_dur:.1f}s "
-                            f"({in_tokens} tok), generation={eval_dur:.1f}s "
-                            f"({out_tokens} tok, {tok_rate:.1f} tok/s), "
-                            f"total={total_dur:.1f}s"
                         )
                         print(f"{'─'*70}\n", flush=True)
 
