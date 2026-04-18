@@ -550,5 +550,419 @@
         "web_service": 3001
       }
     }
+  },
+  "lab_086d927b": {
+    "lab_id": "lab_086d927b",
+    "user_id": "user_09b874ece257",
+    "session_token": "cf877062-3da1-4af7-9df4-14ad83c52c1d",
+    "created_at": "2026-04-12T14:55:22.578705",
+    "expires_at": "2026-04-12T16:55:22.578694",
+    "service_urls": {
+      "app": "http://localhost:3004"
+    },
+    "par_time": 169.09,
+    "lab_dir": "workspace/lab_086d927b",
+    "status": "active",
+    "challenge": {
+      "title": "Custom Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "medium",
+      "flag": "CTF{DESERIAL_995B3395}",
+      "ports": {
+        "web_service": 3004
+      }
+    }
+  },
+  "lab_6f9ecb54": {
+    "lab_id": "lab_6f9ecb54",
+    "user_id": "user_09b874ece257",
+    "session_token": "92298721-ed81-49ae-847f-0f4e5c921935",
+    "created_at": "2026-04-12T15:00:40.377670",
+    "expires_at": "2026-04-12T17:00:40.377660",
+    "service_urls": {
+      "app": "http://localhost:3003"
+    },
+    "par_time": 187.15,
+    "lab_dir": "workspace/lab_6f9ecb54",
+    "status": "active",
+    "challenge": {
+      "title": "sqli_union Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "medium",
+      "flag": "CTF{SQLIUNIO_40262C5A}",
+      "ports": {
+        "web_service": 3003
+      }
+    }
+  },
+  "lab_3843dfbc": {
+    "lab_id": "lab_3843dfbc",
+    "user_id": "user_09b874ece257",
+    "session_token": "a8421658-fdc3-4644-aec5-92cb8102bf33",
+    "created_at": "2026-04-13T06:48:13.266050",
+    "expires_at": "2026-04-13T08:48:13.266040",
+    "service_urls": {
+      "app": "http://localhost:3001"
+    },
+    "par_time": 301.95,
+    "lab_dir": "workspace/lab_3843dfbc",
+    "status": "active",
+    "challenge": {
+      "title": "Custom Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "medium",
+      "flag": "CTF{RCE_17A6ADC2}",
+      "ports": {
+        "web_service": 3001
+      }
+    }
+  },
+  "lab_4c13f6b7": {
+    "lab_id": "lab_4c13f6b7",
+    "user_id": "user_09b874ece257",
+    "session_token": "0063c042-8f1c-47bf-b347-34946a3312f2",
+    "created_at": "2026-04-13T08:31:53.292717",
+    "expires_at": "2026-04-13T10:31:53.292704",
+    "service_urls": {
+      "app": "http://localhost:3002"
+    },
+    "par_time": 310.95,
+    "lab_dir": "workspace/lab_4c13f6b7",
+    "status": "active",
+    "challenge": {
+      "title": "Custom Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "easy",
+      "flag": "CTF{RCE_89241001}",
+      "ports": {
+        "web_service": 3002
+      }
+    }
+  },
+  "lab_7ff4aaab": {
+    "lab_id": "lab_7ff4aaab",
+    "user_id": "user_09b874ece257",
+    "session_token": "27ac4857-397c-4381-8c2c-aa770114b9fb",
+    "created_at": "2026-04-13T11:16:09.924793",
+    "expires_at": "2026-04-13T13:16:09.924782",
+    "service_urls": {
+      "app": "http://localhost:3001"
+    },
+    "par_time": 350.94,
+    "lab_dir": "workspace/lab_7ff4aaab",
+    "status": "active",
+    "challenge": {
+      "title": "Custom Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "easy",
+      "flag": "CTF{RCE_C0762C7B}",
+      "ports": {
+        "web_service": 3001
+      }
+    }
+  },
+  "lab_1a71739b": {
+    "lab_id": "lab_1a71739b",
+    "user_id": "user_ab3866e73da4",
+    "session_token": "4bb62ce0-cacd-40e7-8f6b-68d41b056162",
+    "created_at": "2026-04-16T17:38:59.130911",
+    "expires_at": "2026-04-16T19:38:59.130901",
+    "service_urls": {
+      "app": "http://localhost:3000"
+    },
+    "par_time": 653.97,
+    "lab_dir": "workspace/lab_1a71739b",
+    "status": "active",
+    "challenge": {
+      "title": "ssrf Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "easy",
+      "flag": "CTF{SSRF_01D72B5E}",
+      "ports": {
+        "web_service": 3000
+      }
+    }
+  },
+  "lab_03f010b0": {
+    "lab_id": "lab_03f010b0",
+    "user_id": "user_ab3866e73da4",
+    "session_token": "f00a6c56-a761-4745-8347-53f069adc003",
+    "created_at": "2026-04-17T07:29:34.540495",
+    "expires_at": "2026-04-17T09:29:34.540481",
+    "service_urls": {
+      "app": "http://localhost:3000"
+    },
+    "par_time": 341.36,
+    "lab_dir": "workspace/lab_03f010b0",
+    "status": "active",
+    "challenge": {
+      "title": "sqli_union Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "easy",
+      "flag": "CTF{SQLIUNIO_77989003}",
+      "ports": {
+        "web_service": 3000
+      }
+    }
+  },
+  "lab_909bc8de": {
+    "lab_id": "lab_909bc8de",
+    "user_id": "user_ab3866e73da4",
+    "session_token": "4cedc740-fae2-412b-8f7f-a94eebcffdf2",
+    "created_at": "2026-04-17T07:51:19.068837",
+    "expires_at": "2026-04-17T09:51:19.068823",
+    "service_urls": {
+      "app": "http://localhost:3001"
+    },
+    "par_time": 144.93,
+    "lab_dir": "workspace/lab_909bc8de",
+    "status": "active",
+    "challenge": {
+      "title": "cmdi Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "easy",
+      "flag": "CTF{CMDI_EDE8F33C}",
+      "ports": {
+        "web_service": 3001
+      }
+    }
+  },
+  "lab_391f5297": {
+    "lab_id": "lab_391f5297",
+    "user_id": "user_ab3866e73da4",
+    "session_token": "9e82ab4a-dc60-42af-9774-7e4659ceb692",
+    "created_at": "2026-04-17T18:40:57.142116",
+    "expires_at": "2026-04-17T20:40:57.142105",
+    "service_urls": {
+      "app": "http://localhost:3000"
+    },
+    "par_time": 992.8,
+    "lab_dir": "workspace/lab_391f5297",
+    "status": "active",
+    "challenge": {
+      "title": "Custom Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "easy",
+      "flag": "CTF{LFI_AAB775A3}",
+      "ports": {
+        "web_service": 3000
+      }
+    }
+  },
+  "lab_36433d04": {
+    "lab_id": "lab_36433d04",
+    "user_id": "user_ab3866e73da4",
+    "session_token": "a9b0b983-97c6-4f3e-b2d1-c7fe62fa78fe",
+    "created_at": "2026-04-18T11:22:20.018865",
+    "expires_at": "2026-04-18T13:22:20.018854",
+    "service_urls": {
+      "app": "http://localhost:3000"
+    },
+    "par_time": 111.05,
+    "lab_dir": "workspace/lab_36433d04",
+    "status": "active",
+    "challenge": {
+      "title": "cmdi Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "medium",
+      "flag": "CTF{CMDI_77E09BEB}",
+      "ports": {
+        "web_service": 3000
+      }
+    }
+  },
+  "lab_db8aef90": {
+    "lab_id": "lab_db8aef90",
+    "user_id": "user_ab3866e73da4",
+    "session_token": "19f836aa-bc59-415d-ac82-3087df41b0e2",
+    "created_at": "2026-04-18T11:32:11.940688",
+    "expires_at": "2026-04-18T13:32:11.940674",
+    "service_urls": {
+      "app": "http://localhost:3001"
+    },
+    "par_time": 158.43,
+    "lab_dir": "workspace/lab_db8aef90",
+    "status": "active",
+    "challenge": {
+      "title": "cmdi Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "medium",
+      "flag": "CTF{CMDI_EE384342}",
+      "ports": {
+        "web_service": 3001
+      }
+    }
+  },
+  "lab_a15423c7": {
+    "lab_id": "lab_a15423c7",
+    "user_id": "user_ab3866e73da4",
+    "session_token": "19dea115-bfe3-4ab4-aa16-2bc08f5fe8e3",
+    "created_at": "2026-04-18T11:43:58.364967",
+    "expires_at": "2026-04-18T13:43:58.364954",
+    "service_urls": {
+      "app": "http://localhost:3002"
+    },
+    "par_time": 147.31,
+    "lab_dir": "workspace/lab_a15423c7",
+    "status": "active",
+    "challenge": {
+      "title": "cmdi Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "medium",
+      "flag": "CTF{CMDI_80134EFB}",
+      "ports": {
+        "web_service": 3002
+      }
+    }
+  },
+  "lab_65b46a4f": {
+    "lab_id": "lab_65b46a4f",
+    "user_id": "user_ab3866e73da4",
+    "session_token": "80b5382c-b1f0-48b7-aa8a-b6db8101ed19",
+    "created_at": "2026-04-18T12:01:45.702042",
+    "expires_at": "2026-04-18T14:01:45.702029",
+    "service_urls": {
+      "app": "http://localhost:3003"
+    },
+    "par_time": 119.3,
+    "lab_dir": "workspace/lab_65b46a4f",
+    "status": "active",
+    "challenge": {
+      "title": "cmdi Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "medium",
+      "flag": "CTF{CMDI_A773DE3C}",
+      "ports": {
+        "web_service": 3003
+      }
+    }
+  },
+  "lab_f45163af": {
+    "lab_id": "lab_f45163af",
+    "user_id": "user_ab3866e73da4",
+    "session_token": "741b18de-f078-4a12-adc0-60b7b70ccaef",
+    "created_at": "2026-04-18T12:10:41.306486",
+    "expires_at": "2026-04-18T14:10:41.306474",
+    "service_urls": {
+      "app": "http://localhost:3004"
+    },
+    "par_time": 98.35,
+    "lab_dir": "workspace/lab_f45163af",
+    "status": "active",
+    "challenge": {
+      "title": "cmdi Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "medium",
+      "flag": "CTF{CMDI_70B72C4B}",
+      "ports": {
+        "web_service": 3004
+      }
+    }
+  },
+  "lab_dd0823e7": {
+    "lab_id": "lab_dd0823e7",
+    "user_id": "user_ab3866e73da4",
+    "session_token": "c98cb9da-0318-4b7a-bc4d-420ec74e4b71",
+    "created_at": "2026-04-18T12:17:54.768923",
+    "expires_at": "2026-04-18T14:17:54.768912",
+    "service_urls": {
+      "app": "http://localhost:3005"
+    },
+    "par_time": 150.63,
+    "lab_dir": "workspace/lab_dd0823e7",
+    "status": "active",
+    "challenge": {
+      "title": "cmdi Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "medium",
+      "flag": "CTF{CMDI_2E95DFBD}",
+      "ports": {
+        "web_service": 3005
+      }
+    }
+  },
+  "lab_231a7d01": {
+    "lab_id": "lab_231a7d01",
+    "user_id": "user_ab3866e73da4",
+    "session_token": "b73b6d08-2082-4f87-a8cb-4dd2ac0ef2ee",
+    "created_at": "2026-04-18T13:03:24.459447",
+    "expires_at": "2026-04-18T15:03:24.459434",
+    "service_urls": {
+      "app": "http://localhost:3006"
+    },
+    "par_time": 153.29,
+    "lab_dir": "workspace/lab_231a7d01",
+    "status": "active",
+    "challenge": {
+      "title": "cmdi Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "medium",
+      "flag": "CTF{CMDI_EB7A47FB}",
+      "ports": {
+        "web_service": 3006
+      }
+    }
+  },
+  "lab_349f34f0": {
+    "lab_id": "lab_349f34f0",
+    "user_id": "user_ab3866e73da4",
+    "session_token": "2f07c9a1-201f-45fc-b790-c86a5be8132f",
+    "created_at": "2026-04-18T13:20:26.219623",
+    "expires_at": "2026-04-18T15:20:26.219610",
+    "service_urls": {
+      "app": "http://localhost:3007"
+    },
+    "par_time": 305.98,
+    "lab_dir": "workspace/lab_349f34f0",
+    "status": "active",
+    "challenge": {
+      "title": "cmdi Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "easy",
+      "flag": "CTF{CMDI_2699757C}",
+      "ports": {
+        "web_service": 3007
+      }
+    }
+  },
+  "lab_326caf5b": {
+    "lab_id": "lab_326caf5b",
+    "user_id": "user_ab3866e73da4",
+    "session_token": "05fd41f1-663d-474f-9c9b-000179100913",
+    "created_at": "2026-04-18T13:46:09.968629",
+    "expires_at": "2026-04-18T15:46:09.968617",
+    "service_urls": {
+      "app": "http://localhost:3009"
+    },
+    "par_time": 144.65,
+    "lab_dir": "workspace/lab_326caf5b",
+    "status": "active",
+    "challenge": {
+      "title": "cmdi Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "easy",
+      "flag": "CTF{CMDI_6A3A01AC}",
+      "ports": {
+        "web_service": 3009
+      }
+    }
   }
 }

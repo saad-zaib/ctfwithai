@@ -190,7 +190,7 @@ def health_check():
     return {
         "status": "healthy" if connected else "degraded",
         "llm_connected": connected,
-        "model": "qwen3:30b-a3b",
+        "model": "qwen3.6:35b-a3b",
         "engine": "CTF Generation Engine v3.0",
         "phase4_validation": "enabled" if VALIDATOR_ENABLED else "disabled",
         "total_vuln_types": len(list_vuln_types()),
