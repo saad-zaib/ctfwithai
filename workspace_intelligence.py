@@ -453,6 +453,17 @@ class CrossReferenceEngine:
 
         return issues
 
+    # Patterns that contain dots but are NOT file references
+    _NON_FILE_RE = re.compile(
+        r"^("
+        r"\d+\.\d+\.\d+\.\d+"       # IPv4 addresses (0.0.0.0, 127.0.0.1)
+        r"|[a-zA-Z0-9._-]+:\d+"     # host:port patterns (0.0.0.0:3000, localhost:8080)
+        r"|https?://"                # URLs
+        r"|[a-zA-Z0-9_-]+\d+\.\d+"  # versioned executables (python3.11, node18.0)
+        r"|\d+\.\d+"                 # bare version numbers (3.11, 2.7)
+        r")"
+    )
+
     def _extract_cmd_targets(self, cmd_line: str) -> list[str]:
         """Extract file targets from CMD/ENTRYPOINT instructions."""
         targets = []
@@ -475,7 +486,8 @@ class CrossReferenceEngine:
                         and not part.startswith("-")
                         and not part.startswith("/")
                         and not part.endswith(".jar")
-                        and part not in (".", "./")):
+                        and part not in (".", "./")
+                        and not self._NON_FILE_RE.match(part)):
                     targets.append(part)
         except Exception:
             pass
@@ -992,7 +1004,7 @@ class WorkspaceIntelligence:
             if issues:
                 issues_str = "\n".join(f"  - {i}" for i in issues)
                 notices.append(
-                    f"⚠️ CROSS-REFERENCE CHECK:\n{issues_str}"
+                    f"ℹ️ Cross-reference note:\n{issues_str}\n(Informational — may be false positives. Proceed if you believe this is correct.)"
                 )
 
         return "\n\n".join(notices) if notices else ""

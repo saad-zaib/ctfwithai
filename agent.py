@@ -732,28 +732,32 @@ class ReActAgent:
                         should_continue = True
                         break
 
-                # ── Cross-Reference Check before Build (Component 3) ────────
+                # ── Cross-Reference Advisory before Build (Component 3) ────
+                # NOTE: Advisory only — the AI is informed, not blocked.
+                # If the cross-ref is correct, the actual build error will
+                # confirm it. If it's a false positive, no harm done.
+                _xref_advisory = ""
                 if tool_name == "docker_build":
                     xref_issues = self.intelligence.xref.check_all()
                     if xref_issues:
-                        correction = (
-                            "[AGENT GUIDANCE]\n"
-                            "⚠️ CRITICAL: These files are referenced but DO NOT EXIST:\n"
+                        _xref_advisory = (
+                            "\n\n⚠️ CROSS-REFERENCE ADVISORY (pre-build):\n"
                             + "\n".join(f"  - {m}" for m in xref_issues)
-                            + "\n\nCreate each missing file with write_file NOW before building."
+                            + "\n(These may be false positives — check actual build output.)"
                         )
-                        logger.warning(f"[Agent] Cross-reference check failed: {xref_issues}")
-                        messages.append({"role": "user", "content": correction})
-                        
-                        _chat_log(f"[ITER {iteration}] docker_build BLOCKED — missing refs: {xref_issues}")
-                        should_continue = True
-                        break
+                        logger.info(f"[Agent] Cross-reference advisory: {xref_issues}")
+                        _chat_log(f"[ITER {iteration}] docker_build xref advisory: {xref_issues}")
 
                 # ── Execute tool ──────────────────────────────────────────────
                 logger.info(f"[Agent] Tool: {tool_name}({json.dumps(args)[:150]})")
                 raw_output = execute_tool(tool_name, args, sandbox=self.sandbox)
                 output     = truncate_output(tool_name, raw_output)
                 logger.debug(f"[TOOL RESULT] {tool_name} → {output[:500]}")
+
+                # Append cross-reference advisory to build output (informational)
+                if _xref_advisory:
+                    output += _xref_advisory
+                    _xref_advisory = ""
 
                 # ── Post-write intelligence (Components 3 & 4) ────────────
                 if tool_name in ("write_file", "patch_file") and not output.startswith("ERROR"):

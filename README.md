@@ -1,6 +1,6 @@
 # CTFWithAI - Autonomous CTF Engine
 
-CTFWithAI is an autonomous agent that generates complete, playable Capture The Flag (CTF) security challenges on demand using a local LLM (Qwen3 30B via Ollama). 
+CTFWithAI is an autonomous agent that generates complete, playable Capture The Flag (CTF) security challenges on demand using a local LLM (Qwen3 30B via Ollama).
 
 You send it a vulnerability type and a flag, and it researches, builds, deploys, and optionally validates a Dockerized vulnerable web application without human intervention.
 
@@ -13,14 +13,14 @@ flowchart TD
     User([User / API Request]) -->|vuln_type, flag, difficulty| Orch[Orchestrator]
     Orch -->|1. Start Sandbox| Sandbox[(Docker Sandbox)]
     Orch -->|2. Run Agent| Agent[ReAct Agent]
-    
+
     subgraph Agent Loop
     Agent -->|Phase 1| Research[RESEARCH: Web Search or Skill Blueprints]
     Research -->|Phase 2| Build[BUILD: Write Code, Dockerfile, Configs]
     Build -->|Phase 3| Deploy[DEPLOY: Build Image, Run, Test App]
     Deploy -.->|Fix Errors?| Build
     end
-    
+
     Agent -->|3. Validate| Validator[Lightweight Validator]
     Validator -.->|Exploit Fails| Agent
     Validator -->|Exploit Works| Reg[Register Lab]
@@ -37,12 +37,14 @@ flowchart TD
 ## Installation
 
 1. **Clone the repository:**
+
    ```bash
    git clone <repo-url>
    cd ctf-engine
    ```
 
 2. **Setup Python Environment:**
+
    ```bash
    python3 -m venv env
    source env/bin/activate
@@ -50,12 +52,14 @@ flowchart TD
    ```
 
 3. **Install and Pull Ollama Model:**
+
    ```bash
    curl -fsSL https://ollama.com/install.sh | sh
-   ollama pull qwen3:30b-a3b
+   ollama pull qwen3.6:35b-a3b
    ```
 
 4. **Build the Base Sandbox Image (one-time):**
+
    ```bash
    docker build -t ctf-sandbox:latest -f containers/Dockerfile.ctf-sandbox .
    ```
@@ -75,6 +79,7 @@ Start the main orchestrator FastAPI server:
 source env/bin/activate
 python main.py
 ```
+
 The server will start on `http://0.0.0.0:9001`.
 
 ### Generating a Lab
