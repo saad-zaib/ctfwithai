@@ -12,7 +12,7 @@ load_dotenv()
 # ─────────────────────────────────────────────
 LLM_MODEL = os.getenv(
     "LLM_MODEL",
-    os.getenv("QWEN_MODEL_NAME", "ollama_chat/qwen2.5-coder:14b-instruct"),
+    os.getenv("QWEN_MODEL_NAME", "ollama_chat/qwen3:30b-a3b"),
 )
 
 LLM_API_BASE = os.getenv(

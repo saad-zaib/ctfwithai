@@ -748,6 +748,10 @@ class ReActAgent:
                         logger.info(f"[Agent] Cross-reference advisory: {xref_issues}")
                         _chat_log(f"[ITER {iteration}] docker_build xref advisory: {xref_issues}")
 
+                # ── Inject lab_id into docker_up for auto-diagnosis ───────────
+                if tool_name == "docker_up" and "lab_id" not in args:
+                    args = {**args, "lab_id": self.lab_id}
+ 
                 # ── Execute tool ──────────────────────────────────────────────
                 logger.info(f"[Agent] Tool: {tool_name}({json.dumps(args)[:150]})")
                 raw_output = execute_tool(tool_name, args, sandbox=self.sandbox)
@@ -819,29 +823,26 @@ class ReActAgent:
                         
                         if _stall_count >= 3:
                             stall_msg = (
-                                f"[AGENT GUIDANCE]\n"
-                                f"🚨 PERSISTENT STALL (warning #{_stall_count}): You have rewritten files "
-                                f"{consecutive_writes} more times without a successful deploy.\n"
-                                f"Your current approach is fundamentally not working.\n"
-                                f"Consider calling DONE with an INFEASIBLE summary if this lab cannot be built."
+                                f"[AGENT GUIDANCE]\n This file has been rewritten {consecutive_writes} additional times without "
+                                f"a successful deployment. The same approach has now failed {_stall_count} times. "
+                                f"Continuing on this path is unlikely to produce a different result. "
+                                f"If this lab cannot be built due to an unavailable dependency or environment "
+                                f"constraint, DONE with INFEASIBLE is the appropriate action."
                             )
                         elif _stall_count >= 2:
                             stall_msg = (
-                                f"[AGENT GUIDANCE]\n"
-                                f"⚠️ STALL DETECTED AGAIN (warning #{_stall_count}): Still rewriting files "
-                                f"without success. Try a completely DIFFERENT approach — different base image, "
-                                f"different framework version, or a simpler architecture."
+                                f"[AGENT GUIDANCE]\n Files have been rewritten {consecutive_writes} more times without success "
+                                f"(warning {_stall_count}). The current strategy is not converging. "
+                                f"A fundamentally different approach — different base image, different "
+                                f"framework version, or simplified architecture — is worth considering."
                             )
                         else:
                             stall_msg = (
-                                f"[AGENT GUIDANCE]\n"
-                                f"⚠️ STALL DETECTED: You have rewritten files {consecutive_writes} times "
-                                f"without a successful deploy. STOP writing and DIAGNOSE first.\n"
-                                f"You have these tools available — pick what fits:\n"
-                                f"  • Research: web_search (look up correct versions, Docker tags, errors)\n"
-                                f"  • Inspect:  docker_exec, docker_logs, read_file (see what's happening)\n"
-                                f"  • Diagnose: check_syntax, list_files (find workspace issues)\n"
-                                f"Understand the root cause before making more changes."
+                                f"[AGENT GUIDANCE]\n {consecutive_writes} file rewrites have occurred without a successful deploy. "
+                                f"Rewriting without new diagnostic information does not change the outcome. "
+                                f"Consider: docker_logs or docker_exec to see what is actually failing, "
+                                f"web_search to verify the correct image tag or package version, "
+                                f"or read_file to confirm what was actually written."
                             )
                         messages.append({"role": "user", "content": stall_msg})
                         logger.warning(f"[Agent] Stall detected (fire #{_stall_count}): {consecutive_writes} consecutive writes in deploy phase")
@@ -880,6 +881,27 @@ class ReActAgent:
                 elif tool_name in ("docker_build", "docker_up"):
                     consecutive_writes = 0
 
+                # ── Retry-before-rewrite advisory ────────────────────────────
+                # If the last docker_up failed and AI is now rewriting compose/dockerfile
+                # without first checking logs, add a lightweight note.
+                if (
+                    tool_name in ("write_file", "patch_file")
+                    and not self.checkpoint.docker_upped
+                    and self.checkpoint.docker_built
+                ):
+                    target = args.get("path", "")
+                    is_compose_or_docker = any(
+                        x in target.lower()
+                        for x in ("docker-compose", "compose.yml", "compose.yaml", "dockerfile")
+                    )
+                    if is_compose_or_docker:
+                        output += (
+                            "\n\nNote: the previous docker_up failure may be a container "
+                            "startup issue rather than a compose file issue. If you have not "
+                            "yet checked docker_logs, that may provide more specific information "
+                            "than modifying the compose file."
+                        )
+ 
                 # ── Feed observation back ─────────────────────────────────────
                 messages.append({"role": "user", "content": f"[Observation]\n{output}"})
                 _chat_log(f"[TOOL] {tool_name}({str(args)[:200]}) → {output[:500]}")

@@ -1,0 +1,18 @@
+
+============================================================
+[ITER 1] LLM → 0 tool call(s)
+<generation_plan>
+- App: Coupon Store - A simple e-commerce store with a vulnerable coupon redemption system
+- Files:
+  - server.js
+  - package.json
+  - Dockerfile
+- Vuln: server.js, in the /redeem endpoint between coupon check and update
+- Flag: Displayed in the /buy response after successful purchase
+- Exploit:
+  1. User visits home page and sees Flag item for $200
+  2. User redeems coupon once (balance becomes $100)
+  3. User sends two concurrent POST requests to /redeem with coupon "WELCOME100"
+  4. Race condition causes coupon to be redeemed twice (balance becomes $200)
+  5. User buys Flag item ($200) to reveal flag
+</generation_plan>

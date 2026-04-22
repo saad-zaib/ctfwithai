@@ -8,6 +8,7 @@ All paths are resolved relative to the lab workspace (same as filesystem.py).
 """
 
 import logging
+import re
 import subprocess
 from pathlib import Path
 
@@ -46,13 +47,10 @@ def _strip_docker_warnings(output: str) -> str:
     """Remove non-critical Docker/compose warnings that waste LLM iterations."""
     if not output:
         return output
-    # Patterns that are safe to ignore — matched case-insensitively
     ignore_patterns = [
         "the attribute `version` is obsolete",
         "the attribute 'version' is obsolete",
         "version is obsolete",
-        "pull access denied",
-        "platform",
         "WARN[",
         'level=warning msg=',
     ]
@@ -62,7 +60,6 @@ def _strip_docker_warnings(output: str) -> str:
         lower = line.lower().strip()
         if any(pat.lower() in lower for pat in ignore_patterns):
             continue
-        # Also skip Docker time-stamped warning lines like: time="..." level=warning ...
         if 'level=warning' in lower:
             continue
         filtered.append(line)
@@ -70,22 +67,127 @@ def _strip_docker_warnings(output: str) -> str:
     return result if result else "(no output)"
 
 
-def _run_compose(cmd: list[str], cwd: str) -> str:
-    resolved_cwd = _resolve(cwd)          # ADD THIS LINE
+# ── Build log noise patterns (progress lines, not errors) ──────────────────
+_BUILD_NOISE_RE = re.compile(
+    r'^#\d+\s+\['
+    r'|^#\d+\s+DONE'
+    r'|^#\d+\s+CACHED'
+    r'|^#\d+\s+exporting'
+    r'|^#\d+\s+transferring'
+    r'|^#\d+\s+resolving'
+    r'|^#\d+\s+sha256:'
+    r'|^\s*=>'
+    r'|^---'
+)
+
+# Error signal keywords for build logs
+_BUILD_ERROR_KEYWORDS = [
+    'error', 'failed', 'cannot', 'not found', 'no such',
+    'npm err', 'err!', 'etarget', 'eresolve', 'enoent',
+    'modulenotfounderror', 'no module named', 'could not find',
+    'syntaxerror', 'syntax error', 'permission denied',
+    'copy failed', 'add failed', 'run failed',
+]
+
+
+def _extract_build_errors(log_lines: list[str]) -> str:
+    """
+    Extract only meaningful error lines from Docker build output.
+    Strips layer progress noise, keeps errors + last few context lines.
+    Falls back to last 15 lines if no error patterns match.
+    """
+    # Filter out pure noise lines
+    meaningful = [l for l in log_lines if not _BUILD_NOISE_RE.match(l.strip())]
+
+    # Find lines with error signals
+    error_lines = [
+        l for l in meaningful
+        if any(kw in l.lower() for kw in _BUILD_ERROR_KEYWORDS)
+    ]
+
+    if error_lines:
+        # Return error lines + last 5 meaningful lines for context
+        tail = meaningful[-5:] if len(meaningful) > 5 else meaningful
+        combined = error_lines[:15] + [l for l in tail if l not in error_lines]
+        return "\n".join(combined[:20])
+
+    # No error patterns matched — return last 15 meaningful lines as fallback
+    return "\n".join(meaningful[-15:]) if meaningful else "\n".join(log_lines[-15:])
+
+
+def _diagnose_failed_container(lab_id_hint: str = "") -> str:
+    """
+    Auto-diagnose a failed container after docker_up fails.
+    Runs docker ps -a to find the failed container, then pulls its logs.
+    Returns a structured diagnostic string.
+    """
+    try:
+        client = _get_client()
+
+        # Find recently exited or created containers matching the lab
+        filters = {}
+        if lab_id_hint:
+            filters["name"] = lab_id_hint
+
+        containers = client.containers.list(
+            all=True,
+            filters=filters,
+            limit=5,
+        )
+
+        if not containers:
+            # Fallback: get any recently stopped containers
+            containers = client.containers.list(all=True, limit=5)
+
+        if not containers:
+            return "(no containers found to diagnose)"
+
+        diagnostics = []
+        for c in containers:
+            status = c.status  # "exited", "running", "created", etc.
+            exit_code = c.attrs.get("State", {}).get("ExitCode", "?")
+            name = c.name
+
+            try:
+                logs = c.logs(tail=30, timestamps=False).decode("utf-8", errors="replace")
+                # Extract meaningful log lines (skip empty, timestamps)
+                log_lines = [l.strip() for l in logs.splitlines() if l.strip()]
+                error_log_lines = [
+                    l for l in log_lines
+                    if any(kw in l.lower() for kw in _BUILD_ERROR_KEYWORDS)
+                ] or log_lines[-10:]  # fallback to last 10 lines
+                log_summary = "\n  ".join(error_log_lines[-10:])
+            except Exception:
+                log_summary = "(could not retrieve logs)"
+
+            diagnostics.append(
+                f"Container: {name} | Status: {status} | Exit code: {exit_code}\n"
+                f"Last log output:\n  {log_summary}"
+            )
+
+        return "\n\n".join(diagnostics)
+
+    except Exception as e:
+        return f"(auto-diagnosis failed: {e})"
+
+
+def _run_compose(cmd: list[str], cwd: str, lab_id_hint: str = "") -> str:
+    resolved_cwd = _resolve(cwd)
     if resolved_cwd.is_file():
         resolved_cwd = resolved_cwd.parent
+
     import os
     env = os.environ.copy()
     env["BUILDKIT_PROGRESS"] = "plain"
-    
-    # Try v2 first, fall back to v1
+
+    is_up_cmd = "up" in cmd
+
     for binary in [["docker", "compose"], ["docker-compose"]]:
         try:
             current_cmd = list(cmd)
-            # Inject --progress=plain for Compose V2 to bypass TTY truncating bugs
             if binary == ["docker", "compose"]:
                 current_cmd = ["--progress=plain"] + current_cmd
-                
+
             result = subprocess.run(
                 binary + current_cmd,
                 cwd=str(resolved_cwd),
@@ -93,75 +195,86 @@ def _run_compose(cmd: list[str], cwd: str) -> str:
                 env=env
             )
             if result.returncode != 0 and "unknown command" in result.stderr:
-                continue  # try next binary
-            output = (result.stdout + result.stderr).strip()
+                continue
+
             if result.returncode != 0:
-                return f"ERROR: docker compose failed:\n{output}"
-            # Strip non-critical warnings before returning to LLM
+                raw_output = (result.stdout + result.stderr).strip()
+                all_lines = raw_output.splitlines()
+
+                # Smart-extract the actual error from build noise
+                extracted = _extract_build_errors(all_lines)
+
+                error_msg = (
+                    f"[docker_up FAILED] Exit code: {result.returncode}\n"
+                    f"Root cause:\n{extracted}"
+                )
+
+                # If this was a `up` command, auto-diagnose the container
+                if is_up_cmd:
+                    container_diag = _diagnose_failed_container(lab_id_hint)
+                    if container_diag and "(no containers" not in container_diag:
+                        error_msg += f"\n\nContainer diagnosis:\n{container_diag}"
+
+                return f"ERROR: {error_msg}"
+
+            output = (result.stdout + result.stderr).strip()
             return _strip_docker_warnings(output) or "(no output)"
+
         except FileNotFoundError:
             continue
+
     return "ERROR: Neither 'docker compose' nor 'docker-compose' found in PATH"
 
 
 def docker_build(context_path: str = ".") -> str:
-    """Build a Docker image from the lab workspace directory (context_path is relative to workspace)."""
+    """Build a Docker image from the lab workspace directory."""
     try:
         client = _get_client()
         abs_path = str(_resolve(context_path))
         logger.info(f"[docker_build] Building from: {abs_path}")
         image, logs = client.images.build(
             path=abs_path,
-            dockerfile="Dockerfile",  # Explicitly name it to avoid case issues
+            dockerfile="Dockerfile",
             rm=True,
             forcerm=True,
         )
-        # Consume the generator fully to collect all log lines
         log_list = list(logs)
         last_lines = [l.get("stream", "") for l in log_list if l.get("stream")][-5:]
-        return f"OK: Image built: {image.id[:12]}\nLast log:\n{''.join(last_lines)}"
+        return f"OK: Image built successfully: {image.id[:12]}\nFinal steps:\n{''.join(last_lines)}"
+
     except docker.errors.BuildError as e:
-        # Fix C: Include the actual build output so the LLM can diagnose
-        error_detail = str(e)
+        all_log_lines = []
         if hasattr(e, 'build_log') and e.build_log:
-            log_lines = [l.get('stream', '') for l in e.build_log if l.get('stream')]
+            all_log_lines = [l.get('stream', '') for l in e.build_log if l.get('stream')]
 
-            # Prioritize npm/pip error lines — these contain the real failure reason
-            # but often get buried under apt-get install output
-            error_keywords = ['npm error', 'npm ERR!', 'ERR!', 'ETARGET', 'ERESOLVE',
-                              'ModuleNotFoundError', 'No matching version',
-                              'not found in registry', 'ENOENT', 'pip error',
-                              'Could not find a version', 'error Command failed']
-            important_lines = [
-                l.strip() for l in log_lines
-                if any(kw.lower() in l.lower() for kw in error_keywords)
-            ]
-            
-            if important_lines:
-                error_detail += f"\n--- KEY ERRORS ---\n" + "\n".join(important_lines[:10])
-            
-            tail = ''.join(log_lines[-10:])
-            error_detail += f"\n--- Build Log (last 10 lines) ---\n{tail}"
-        return f"ERROR: docker build failed: {error_detail}"
+        extracted = _extract_build_errors(all_log_lines) if all_log_lines else str(e)
+
+        return (
+            f"[docker_build FAILED]\n"
+            f"Root cause:\n{extracted}\n\n"
+            f"Fix the file causing this error, then re-run docker_build."
+        )
+
     except Exception as e:
-        return f"ERROR: docker build failed: {e}"
+        return f"[docker_build FAILED] Unexpected error: {type(e).__name__}: {e}"
 
 
-
-def docker_up(compose_file: str = ".") -> str:
-    """Run docker compose up -d --build in the workspace directory (path is relative to workspace)."""
-    # Fix A: Always tear down stale containers first to prevent
-    # merge_volume_bindings crashes in docker-compose v1.
-    # This is idempotent — safe even on first run.
+def docker_up(compose_file: str = ".", lab_id: str = "") -> str:
+    """Run docker compose up -d --build. Includes auto-diagnosis if startup fails."""
+    # Tear down stale containers first (idempotent)
     teardown = _run_compose(["down", "--remove-orphans"], cwd=compose_file)
     logger.info(f"[docker_up] Pre-teardown: {teardown[:120]}")
-    return _run_compose(["up", "-d", "--build"], cwd=compose_file)
+
+    return _run_compose(
+        ["up", "-d", "--build"],
+        cwd=compose_file,
+        lab_id_hint=lab_id,
+    )
 
 
 def docker_down(compose_file: str = ".") -> str:
     """Stop and remove containers defined in docker-compose.yml."""
     return _run_compose(["down", "--remove-orphans"], cwd=compose_file)
-
 
 
 def docker_ps(filter_name: str = "") -> str:

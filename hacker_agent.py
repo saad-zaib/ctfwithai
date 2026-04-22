@@ -1,5 +1,5 @@
 """
-lightweight_validator.py — Phase 4: Lightweight White-Box Validation Agent
+hacker_agent.py — Phase 4: Lightweight White-Box Validation Agent
 
 A drop-in replacement for strix_validator.py. This agent:
   1. Reads ALL source files in the lab workspace to understand the code
@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 # ── Configuration ────────────────────────────────────────────────────────────
 
 MAX_VALIDATOR_ITERATIONS = int(os.getenv("VALIDATOR_MAX_ITERATIONS", "20"))
-VALIDATOR_TIMEOUT = int(os.getenv("VALIDATOR_TIMEOUT", "180"))
+VALIDATOR_TIMEOUT = int(os.getenv("VALIDATOR_TIMEOUT", "600"))
 MAX_EXPLOIT_ATTEMPTS = 12
 
 
@@ -54,8 +54,19 @@ def _tool_list_files(workspace_dir: str, path: str = ".") -> str:
         return f"ERROR listing '{path}': {e}"
 
 
+# Files that must never be read directly (must be stolen via network exploit)
+_BLOCKED_FILES = {"flag.txt", "flag", ".flag", "secret.txt", "secret"}
+
 def _tool_read_file(workspace_dir: str, path: str) -> str:
     """Read source file contents from the lab workspace."""
+    # Block direct reading of flag/secret files — agent must steal via network
+    filename = Path(path).name.lower()
+    if filename in _BLOCKED_FILES:
+        return (
+            f"ACCESS DENIED: You cannot read '{path}' directly. "
+            "The flag must be stolen by exploiting the live service over the network. "
+            "Use http_request or run_exploit_script to trigger the vulnerability and retrieve it remotely."
+        )
     target = Path(workspace_dir) / path
     if not target.exists():
         return f"ERROR: File '{path}' does not exist."
@@ -105,21 +116,60 @@ def _tool_http_request(url: str, method: str = "GET",
         return f"ERROR: {type(e).__name__}: {e}"
 
 
-def _tool_run_exploit_script(script: str) -> str:
-    """Run a short Python exploit script and return its stdout + stderr."""
+def _tool_run_exploit_script(script: str, workspace_dir: str, sandbox=None) -> str:
+    """Run a short Python exploit script securely inside the sandbox container."""
+    if not sandbox or not getattr(sandbox, "is_running", False):
+        return "ERROR: Sandbox is not available or not running."
+    
+    import uuid
+    from pathlib import Path
+    
+    script_name = f"exploit_{uuid.uuid4().hex[:6]}.py"
+    host_path = Path(workspace_dir) / script_name
+    
     try:
-        result = subprocess.run(
-            ["python3", "-c", script],
-            capture_output=True, text=True, timeout=15,
-        )
-        output = (result.stdout or "") + (result.stderr or "")
-        if len(output) > 3000:
-            output = output[:3000] + "\n... [truncated]"
-        return output or "(no output)"
-    except subprocess.TimeoutExpired:
-        return "ERROR: Script timed out after 15s"
+        # 1. Write the script to the workspace (which is mounted into the container at /workspace)
+        host_path.write_text(script, encoding="utf-8")
+        
+        # 2. Execute via the sandbox (which already executes inside /workspace)
+        result = sandbox.execute_bash(f"python3 /workspace/{script_name}", timeout=15)
+        
+        # 3. Clean up the host file
+        host_path.unlink(missing_ok=True)
+        
+        if len(result) > 3000:
+            result = result[:3000] + "\n... [truncated]"
+        return result or "(no output)"
     except Exception as e:
-        return f"ERROR running script: {e}"
+        host_path.unlink(missing_ok=True)
+        return f"ERROR running sandbox script: {e}"
+
+
+def _tool_search_web(query: str) -> str:
+    """Search the web for exploits or payloads using DuckDuckGo."""
+    import requests as req
+    import re
+    try:
+        url = "https://lite.duckduckgo.com/lite/"
+        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; rv:102.0) Gecko/20100101 Firefox/102.0"}
+        data = {"q": query}
+        resp = req.post(url, headers=headers, data=data, timeout=10)
+        
+        if resp.status_code != 200:
+            return f"ERROR: Search returned {resp.status_code}"
+            
+        snippets = re.findall(r'<td class=\'result-snippet\'[^>]*>(.*?)</td>', resp.text, re.DOTALL)
+        if not snippets:
+            return f"No results found for '{query}'"
+            
+        results = []
+        for idx, snippet in enumerate(snippets[:3]):
+            clean = re.sub(r'<[^>]+>', '', snippet).strip()
+            results.append(f"Result {idx+1}:\n{clean}")
+            
+        return "\n\n".join(results)
+    except Exception as e:
+        return f"ERROR: Web search failed: {e}"
 
 
 # ── Tool Registry ────────────────────────────────────────────────────────────
@@ -143,11 +193,15 @@ VALIDATOR_TOOLS = {
     },
     "run_exploit_script": {
         "description": (
-            "run_exploit_script(script: str) — Run a short Python3 exploit script. "
+            "run_exploit_script(script: str) — Run a short Python3 exploit script securely inside the sandbox. "
             "The script should print results to stdout. Keep scripts under 50 lines. "
-            "You have access to: requests, urllib, socket, base64, json, etc."
+            "You have access to: requests, pwntools, and FULL headless selenium (from selenium import webdriver; options=webdriver.ChromeOptions(); options.add_argument('--headless'); options.add_argument('--no-sandbox'); driver=webdriver.Chrome(options=options)). For OOB catches, bind a threaded listener to 0.0.0.0 and use host internal IPs."
         ),
         "params": ["script"],
+    },
+    "search_web": {
+        "description": "search_web(query: str) — Search the web for vulnerabilities, payload examples, or CVE details. Returns text snippets.",
+        "params": ["query"],
     },
 }
 
@@ -207,7 +261,7 @@ Your task is to determine if the machine is genuinely vulnerable and the flag ca
 
 == CONTEXT ==
 Vulnerability type: {vuln_type}
-Expected flag: {flag}
+Expected flag format: CTF{{...}}
 Live service URL: {service_url}
 
 {vuln_reference}
@@ -216,7 +270,7 @@ Live service URL: {service_url}
 1. FIRST: Use list_files to see all files in the lab workspace.
 2. Read EVERY relevant source file (server code, routes, configs, Dockerfiles, SQL init files, etc.) to understand EXACTLY how the vulnerability was implemented.
 3. Based on your code analysis, craft a TARGETED exploit against the live service at {service_url}.
-4. Check if the flag '{flag}' appears in the response.
+4. Check if the final output contains the expected flag string pattern.
 
 == IMPORTANT: AI-GENERATED CODE ==
 The code you are analyzing was AI-GENERATED and uses UNIQUE, NON-STANDARD implementations.
@@ -243,6 +297,7 @@ so variable names, endpoint paths, and code patterns will differ from standard e
 - You may ONLY call FAIL after you have exhausted all {MAX_EXPLOIT_ATTEMPTS} exploit attempts.
   Do NOT call FAIL based on code review alone.
 - NEVER loop or retry the same exploit. Each attempt must be DIFFERENT.
+- You can use the search_web tool to look up specific CVEs, POCs, or payload syntax if you are stuck.
 
 == OUTPUT FORMAT ==
 Output EXACTLY ONE tool call at a time. Wait for the result before calling the next tool.
@@ -295,7 +350,7 @@ def _parse_tool_call(text: str):
                     if last_brace != -1:
                         args = json.loads(raw[:last_brace + 1])
                 except json.JSONDecodeError:
-                    logger.warning(f"[Validator] JSON parse failed: {raw[:200]}")
+                    logger.warning(f"[Hacker Agent] JSON parse failed: {raw[:200]}")
 
     return tool_name, args
 
@@ -333,7 +388,7 @@ def _parse_all_tool_calls(text: str) -> list:
                             if last_brace != -1:
                                 args = json.loads(raw[:last_brace + 1])
                         except json.JSONDecodeError:
-                            logger.warning(f"[Validator] JSON parse failed for '{tool_name}': {raw[:200]}")
+                            logger.warning(f"[Hacker Agent] JSON parse failed for '{tool_name}': {raw[:200]}")
                 break  # only use the FIRST args block after this tool tag
 
         results.append((tool_name, args))
@@ -343,17 +398,19 @@ def _parse_all_tool_calls(text: str) -> list:
 
 # ── Tool Executor ────────────────────────────────────────────────────────────
 
-def _execute_tool(tool_name: str, args: dict, workspace_dir: str, service_url: str) -> str:
+def _execute_tool(tool_name: str, args: dict, workspace_dir: str, service_url: str, sandbox=None, flag: str = "") -> str:
     """Execute a validator tool and return its output."""
     if tool_name == "list_files":
-        return _tool_list_files(workspace_dir, args.get("path", "."))
+        result = _tool_list_files(workspace_dir, args.get("path", "."))
+        return result.replace(flag, "[REDACTED_FLAG]") if flag else result
 
     elif tool_name == "read_file":
         # Accept both "path" and "param" (LLM sometimes confuses arg names)
         path = args.get("path", "") or args.get("param", "") or args.get("file", "")
         if not path:
             return "ERROR: 'path' argument is required. Usage: read_file({\"path\": \"app.py\"})"
-        return _tool_read_file(workspace_dir, path)
+        result = _tool_read_file(workspace_dir, path)
+        return result.replace(flag, "[REDACTED_FLAG]") if flag else result
 
     elif tool_name == "http_request":
         url = args.get("url", service_url)
@@ -369,7 +426,13 @@ def _execute_tool(tool_name: str, args: dict, workspace_dir: str, service_url: s
         script = args.get("script", "")
         if not script:
             return "ERROR: 'script' argument is required."
-        return _tool_run_exploit_script(script)
+        return _tool_run_exploit_script(script, workspace_dir, sandbox)
+
+    elif tool_name == "search_web":
+        query = args.get("query", "")
+        if not query:
+            return "ERROR: 'query' argument is required."
+        return _tool_search_web(query)
 
     else:
         return f"ERROR: Unknown tool '{tool_name}'. Available: {', '.join(VALIDATOR_TOOLS.keys())}, PASS, FAIL"
@@ -423,15 +486,16 @@ class ValidatorDebugLogger:
 
 # ── Core Validator ───────────────────────────────────────────────────────────
 
-class LightweightValidator:
+class HackerAgent:
     """
     White-box validation agent. Reads source code, crafts exploit, confirms flag.
     """
 
-    def __init__(self, spec: dict, workspace_dir: str, service_url: str):
+    def __init__(self, spec: dict, workspace_dir: str, service_url: str, sandbox=None):
         self.spec = spec
         self.workspace_dir = workspace_dir
         self.service_url = service_url
+        self.sandbox = sandbox
         self.lab_id = spec.get("lab_id", "unknown")
         self.flag = spec.get("flag", "")
         self.timeout = VALIDATOR_TIMEOUT
@@ -442,18 +506,18 @@ class LightweightValidator:
 
     def validate(self) -> dict:
         """Run the white-box validation loop."""
-        logger.info(f"[Validator] ▶ Starting validation for lab {self.lab_id}")
-        logger.info(f"[Validator]   Target URL    : {self.service_url}")
-        logger.info(f"[Validator]   Workspace     : {self.workspace_dir}")
-        logger.info(f"[Validator]   Vuln type     : {self.spec.get('vuln_type')}")
-        logger.info(f"[Validator]   Max iterations: {MAX_VALIDATOR_ITERATIONS}")
-        logger.info(f"[Validator]   Timeout       : {self.timeout}s")
+        logger.info(f"[Hacker Agent] ▶ Starting validation for lab {self.lab_id}")
+        logger.info(f"[Hacker Agent]   Target URL    : {self.service_url}")
+        logger.info(f"[Hacker Agent]   Workspace     : {self.workspace_dir}")
+        logger.info(f"[Hacker Agent]   Vuln type     : {self.spec.get('vuln_type')}")
+        logger.info(f"[Hacker Agent]   Max iterations: {MAX_VALIDATOR_ITERATIONS}")
+        logger.info(f"[Hacker Agent]   Timeout       : {self.timeout}s")
 
         start = time.time()
 
         # Check Ollama health
         if not wait_for_ollama(max_wait=30):
-            logger.warning("[Validator] Ollama unresponsive. Skipping validation.")
+            logger.warning("[Hacker Agent] Ollama unresponsive. Skipping validation.")
             return self._result(start, False, False, "ollama_unavailable",
                                 "Ollama is unresponsive. Skipping validation.")
 
@@ -461,14 +525,14 @@ class LightweightValidator:
             # ── Layer 3: Check for unintended flag exposure (pure Python, no LLM) ──
             exposure = self._check_unintended_exposure()
             if exposure:
-                logger.warning(f"[Validator] ❌ UNINTENDED SOLUTION: {exposure}")
+                logger.warning(f"[Hacker Agent] ❌ UNINTENDED SOLUTION: {exposure}")
                 self.debug_logger.log_result(False, True, time.time() - start, exposure)
                 return self._result(start, False, True, "failed",
                                     f"UNINTENDED SOLUTION: {exposure}")
 
             return self._run_loop(start)
         except Exception as exc:
-            logger.error(f"[Validator] ❌ Unexpected error: {exc}", exc_info=True)
+            logger.error(f"[Hacker Agent] ❌ Unexpected error: {exc}", exc_info=True)
             return self._result(start, False, False, "error", str(exc))
         finally:
             self.debug_logger.close()
@@ -484,7 +548,7 @@ class LightweightValidator:
         if not self.flag:
             return None
 
-        logger.info("[Validator] 🔍 Running unintended-exposure check...")
+        logger.info("[Hacker Agent] 🔍 Running unintended-exposure check...")
         self.debug_logger._write("\n── Unintended Exposure Check ──")
 
         # 1. Static file probing
@@ -550,7 +614,7 @@ class LightweightValidator:
                 pass
 
         self.debug_logger._write("  ✅ No unintended exposure found")
-        logger.info("[Validator] ✅ Unintended-exposure check passed")
+        logger.info("[Hacker Agent] ✅ Unintended-exposure check passed")
         return None
 
     def _run_loop(self, start: float) -> dict:
@@ -564,7 +628,7 @@ class LightweightValidator:
                 f"The lab workspace is available for code analysis.\n"
                 f"Start by listing all files, then read the key source files to "
                 f"understand the '{self.spec.get('vuln_type')}' vulnerability.\n"
-                f"Then exploit it and confirm the flag: {self.flag}"
+                f"Then exploit it and confirm the expected flag format: CTF{{...}}\n"
             )},
         ]
 
@@ -576,12 +640,13 @@ class LightweightValidator:
             # Wall-clock timeout check
             elapsed = time.time() - start
             if elapsed > self.timeout:
-                logger.warning(f"[Validator] ⏰ Wall-clock timeout after {elapsed:.0f}s")
+                logger.warning(f"[Hacker Agent] ⏰ Wall-clock timeout after {elapsed:.0f}s")
                 self.debug_logger.log_result(False, False, elapsed, f"Timeout after {elapsed:.0f}s")
-                return self._result(start, False, False, "timeout",
-                                    f"Validation timed out after {elapsed:.0f}s")
+                reason = f"Validation timed out after {elapsed:.0f}s. The vulnerability was too difficult, the lab was broken, or the agent was caught in a loop."
+                fix_report = self._generate_fix_report(messages, reason)
+                return self._result(start, False, False, "timeout", reason, fix_report=fix_report)
 
-            logger.info(f"[Validator] Iteration {iteration}/{MAX_VALIDATOR_ITERATIONS}")
+            logger.info(f"[Hacker Agent] Iteration {iteration}/{MAX_VALIDATOR_ITERATIONS}")
 
             # Call LLM
             try:
@@ -593,12 +658,12 @@ class LightweightValidator:
                     conversation=messages,
                 )
             except Exception as e:
-                logger.error(f"[Validator] LLM call failed: {e}")
+                logger.error(f"[Hacker Agent] LLM call failed: {e}")
                 messages.append({"role": "user", "content": f"LLM error: {e}. Try again."})
                 continue
 
             if not response:
-                logger.warning("[Validator] Empty LLM response")
+                logger.warning("[Hacker Agent] Empty LLM response")
                 messages.append({"role": "user", "content": "No response. Please output ONE <tool> block."})
                 continue
 
@@ -615,7 +680,7 @@ class LightweightValidator:
             all_calls = _parse_all_tool_calls(clean)
 
             if not all_calls:
-                logger.warning(f"[Validator] No tool call in iteration {iteration}")
+                logger.warning(f"[Hacker Agent] No tool call in iteration {iteration}")
                 messages.append({
                     "role": "user",
                     "content": (
@@ -625,14 +690,14 @@ class LightweightValidator:
                 })
                 continue
 
-            logger.info(f"[Validator] LLM emitted {len(all_calls)} tool call(s): "
+            logger.info(f"[Hacker Agent] LLM emitted {len(all_calls)} tool call(s): "
                         f"{[c[0] for c in all_calls]}")
 
             # Check for terminal signals anywhere in the batch first
             for tool_name, args in all_calls:
                 if tool_name.upper() == "PASS":
                     summary = args.get("summary", "Vulnerability confirmed.")
-                    logger.info(f"[Validator] ✅ PASS — {summary}")
+                    logger.info(f"[Hacker Agent] ✅ PASS — {summary}")
                     # Bug 3 fix: only check tool OUTPUTS for flag presence,
                     # not the full messages list (which contains system prompt with flag)
                     found_flag = any(self.flag in o for o in tool_outputs)
@@ -641,9 +706,11 @@ class LightweightValidator:
 
                 if tool_name.upper() == "FAIL":
                     reason = args.get("reason", "Vulnerability could not be confirmed.")
-                    logger.info(f"[Validator] ❌ FAIL — {reason}")
+                    logger.info(f"[Hacker Agent] ❌ FAIL — {reason}")
+                    fix_report = self._generate_fix_report(messages, reason)
                     self.debug_logger.log_result(False, False, time.time() - start, reason)
-                    return self._result(start, False, False, "failed", reason)
+                    self.debug_logger._write(f"\n── Builder Fix Report ──\n{fix_report}")
+                    return self._result(start, False, False, "failed", reason, fix_report=fix_report)
 
             # Execute only the FIRST non-terminal tool call
             # (keep ReAct tight: one action → one observation)
@@ -651,7 +718,7 @@ class LightweightValidator:
 
             if len(all_calls) > 1:
                 skipped = [c[0] for c in all_calls[1:]]
-                logger.info(f"[Validator] Batch of {len(all_calls)} tools — executing only '{tool_name}', "
+                logger.info(f"[Hacker Agent] Batch of {len(all_calls)} tools — executing only '{tool_name}', "
                             f"deferring: {skipped}")
                 messages.append({
                     "role": "user",
@@ -666,21 +733,18 @@ class LightweightValidator:
             is_exploit = tool_name in ("http_request", "run_exploit_script")
             if is_exploit:
                 exploit_attempts += 1
-                logger.info(f"[Validator] Exploit attempt {exploit_attempts}/{MAX_EXPLOIT_ATTEMPTS}")
+                logger.info(f"[Hacker Agent] Exploit attempt {exploit_attempts}/{MAX_EXPLOIT_ATTEMPTS}")
 
                 if exploit_attempts > MAX_EXPLOIT_ATTEMPTS:
-                    logger.warning("[Validator] Max exploit attempts reached — forcing FAIL")
-                    self.debug_logger.log_result(
-                        False, False, time.time() - start,
-                        f"Max exploit attempts ({MAX_EXPLOIT_ATTEMPTS}) exhausted."
-                    )
-                    return self._result(
-                        start, False, False, "failed",
-                        f"Exhausted {MAX_EXPLOIT_ATTEMPTS} exploit attempts without confirming the flag."
-                    )
+                    logger.warning("[Hacker Agent] Max exploit attempts reached — forcing FAIL")
+                    reason = f"Exhausted {MAX_EXPLOIT_ATTEMPTS} exploit attempts without confirming the flag."
+                    fix_report = self._generate_fix_report(messages, reason)
+                    self.debug_logger.log_result(False, False, time.time() - start, reason)
+                    self.debug_logger._write(f"\n── Builder Fix Report ──\n{fix_report}")
+                    return self._result(start, False, False, "failed", reason, fix_report=fix_report)
 
             # ── Execute tool ──────────────────────────────────────────────
-            output = _execute_tool(tool_name, args, self.workspace_dir, self.service_url)
+            output = _execute_tool(tool_name, args, self.workspace_dir, self.service_url, self.sandbox, self.flag)
 
             # Track ALL tool outputs for accurate flag detection (Bug 3 fix)
             tool_outputs.append(output)
@@ -688,13 +752,13 @@ class LightweightValidator:
             # Truncate for context
             truncated = output[:2000] if len(output) > 2000 else output
             self.debug_logger.log_iteration(iteration, tool_name, args, truncated)
-            logger.info(f"[Validator] 🛠 {tool_name} → {truncated[:200]}")
+            logger.info(f"[Hacker Agent] 🛠 {tool_name} → {truncated[:200]}")
 
             messages.append({"role": "user", "content": f"[Observation]\n{truncated}"})
 
             # ── Auto-detect flag in output ────────────────────────────────
-            if self.flag and self.flag in output:
-                logger.info(f"[Validator] 🏴 FLAG FOUND in {tool_name} output!")
+            if self.flag and self.flag in output and tool_name in ("http_request", "run_exploit_script"):
+                logger.info(f"[Hacker Agent] 🏴 FLAG FOUND in {tool_name} output!")
                 messages.append({
                     "role": "user",
                     "content": (
@@ -717,20 +781,61 @@ class LightweightValidator:
                 })
 
         # Exhausted iterations
-        logger.warning(f"[Validator] Max iterations ({MAX_VALIDATOR_ITERATIONS}) reached.")
-        self.debug_logger.log_result(
-            False, False, time.time() - start,
-            f"Max iterations ({MAX_VALIDATOR_ITERATIONS}) reached without conclusion."
+        logger.warning(f"[Hacker Agent] Max iterations ({MAX_VALIDATOR_ITERATIONS}) reached.")
+        reason = f"Reached iteration limit ({MAX_VALIDATOR_ITERATIONS}) without confirming the vulnerability."
+        fix_report = self._generate_fix_report(messages, reason)
+        self.debug_logger.log_result(False, False, time.time() - start, reason)
+        self.debug_logger._write(f"\n── Builder Fix Report ──\n{fix_report}")
+        return self._result(start, False, False, "failed", reason, fix_report=fix_report)
+
+    # ── Fix report generator ─────────────────────────────────────────────
+
+    def _generate_fix_report(self, messages: list, fail_reason: str) -> str:
+        """
+        After a FAIL, call the LLM one final time with the full conversation
+        history to produce a structured code-level fix report for the builder.
+        This report is forwarded by the orchestrator into the next generation retry.
+        """
+        logger.info("[Hacker Agent] 📋 Generating builder fix report...")
+        fix_prompt = (
+            f"The vulnerability validation FAILED.\n"
+            f"Failure reason: {fail_reason}\n\n"
+            f"You have already read the full source code of this CTF lab.\n"
+            f"Based on your code analysis and all exploit attempts above, produce a PRECISE "
+            f"fix report for the BUILDER AGENT so it can regenerate a correctly exploitable lab.\n\n"
+            f"Format your response EXACTLY like this (no extra text, no markdown fences):\n"
+            f"ROOT_CAUSE: <one-line explanation of the core bug in the lab code>\n"
+            f"BROKEN_FILE: <filename(s) that contain the problem>\n"
+            f"BROKEN_CODE: <the exact vulnerable code pattern or line that is wrong>\n"
+            f"WHY_NOT_EXPLOITABLE: <why that code prevents exploitation>\n"
+            f"FIX_REQUIRED: <exact concrete change the builder must make — be specific about code>"
         )
-        return self._result(
-            start, False, False, "failed",
-            f"Reached iteration limit ({MAX_VALIDATOR_ITERATIONS}) without confirming the vulnerability."
-        )
+        try:
+            report = call_llm(
+                system_prompt=(
+                    "You are a senior CTF lab reviewer. "
+                    "Analyze the lab code you already read and produce a precise builder fix report."
+                ),
+                user_prompt=fix_prompt,
+                temperature=0.1,
+                max_tokens=1024,
+                conversation=messages,
+            )
+            # Strip think tags if any
+            import re as _re
+            report = _re.sub(r"<think>.*?</think>", "", report or "", flags=_re.DOTALL).strip()
+            # Reject if the model accidentally emitted a PASS/FAIL tool call instead of a report
+            if report and "<tool>" not in report and "ROOT_CAUSE" in report:
+                logger.info(f"[Hacker Agent] Fix report generated ({len(report)} chars)")
+                return report
+        except Exception as e:
+            logger.warning(f"[Hacker Agent] Fix report generation failed: {e}")
+        return f"ROOT_CAUSE: Unknown\nFAIL_REASON: {fail_reason}"
 
     # ── Result builder ───────────────────────────────────────────────────
 
     def _result(self, start: float, validated: bool, found_flag: bool,
-                status: str, details: str) -> dict:
+                status: str, details: str, fix_report: str = "") -> dict:
         elapsed = round(time.time() - start, 2)
         return {
             "validated": validated,
@@ -739,6 +844,7 @@ class LightweightValidator:
             "vuln_count": 1 if validated else 0,
             "elapsed": elapsed,
             "details": details,
+            "fix_report": fix_report,
             "log_path": str(self.log_path),
             "validation_status": status,
         }
@@ -746,14 +852,14 @@ class LightweightValidator:
 
 # ── Public API (drop-in replacement for strix_validator.run_validation) ──────
 
-def run_validation(spec: dict, workspace_dir: str, service_url: str) -> dict:
+def run_validation(spec: dict, workspace_dir: str, service_url: str, sandbox=None) -> dict:
     """
     Top-level function called from orchestrator.py.
     Returns validation result dict. Never raises — all errors are soft-captured.
     """
     enabled = os.getenv("VALIDATOR_ENABLED", "true").lower() == "true"
     if not enabled:
-        logger.info("[Validator] Validation disabled via VALIDATOR_ENABLED=false — skipping")
+        logger.info("[Hacker Agent] Validation disabled via VALIDATOR_ENABLED=false — skipping")
         return {
             "validated": False,
             "found_flag": False,
@@ -766,10 +872,10 @@ def run_validation(spec: dict, workspace_dir: str, service_url: str) -> dict:
         }
 
     try:
-        validator = LightweightValidator(spec, workspace_dir, service_url)
+        validator = HackerAgent(spec, workspace_dir, service_url, sandbox)
         return validator.validate()
     except Exception as exc:
-        logger.error(f"[Validator] Fatal error in run_validation: {exc}", exc_info=True)
+        logger.error(f"[Hacker Agent] Fatal error in run_validation: {exc}", exc_info=True)
         return {
             "validated": False,
             "found_flag": False,
