@@ -964,5 +964,97 @@
         "web_service": 3009
       }
     }
+  },
+  "lab_9ddbece8": {
+    "lab_id": "lab_9ddbece8",
+    "user_id": "user_ab3866e73da4",
+    "session_token": "358d05cb-29ff-4748-ac21-0346d14221cb",
+    "created_at": "2026-04-18T17:58:27.621033",
+    "expires_at": "2026-04-18T19:58:27.621023",
+    "service_urls": {
+      "app": "http://localhost:3000"
+    },
+    "par_time": 308.72,
+    "lab_dir": "workspace/lab_9ddbece8",
+    "status": "active",
+    "challenge": {
+      "title": "cmdi Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "easy",
+      "flag": "CTF{CMDI_FA535C06}",
+      "ports": {
+        "web_service": 3000
+      }
+    }
+  },
+  "lab_5c7b2f93": {
+    "lab_id": "lab_5c7b2f93",
+    "user_id": "user_ab3866e73da4",
+    "session_token": "6e52f10a-f997-41d6-95f6-6edc4b0f605e",
+    "created_at": "2026-04-18T18:32:00.649159",
+    "expires_at": "2026-04-18T20:32:00.649144",
+    "service_urls": {
+      "app": "http://localhost:3001"
+    },
+    "par_time": 307.74,
+    "lab_dir": "workspace/lab_5c7b2f93",
+    "status": "active",
+    "challenge": {
+      "title": "ssrf Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "hard",
+      "flag": "CTF{SSRF_407D6A3F}",
+      "ports": {
+        "web_service": 3001
+      }
+    }
+  },
+  "lab_700d5752": {
+    "lab_id": "lab_700d5752",
+    "user_id": "user_ab3866e73da4",
+    "session_token": "3d272099-51bb-4e43-a002-c14c0b7f40b8",
+    "created_at": "2026-04-19T08:40:53.225198",
+    "expires_at": "2026-04-19T10:40:53.225188",
+    "service_urls": {
+      "app": "http://localhost:3000"
+    },
+    "par_time": 433.21,
+    "lab_dir": "workspace/lab_700d5752",
+    "status": "active",
+    "challenge": {
+      "title": "sqli_union Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "easy",
+      "flag": "CTF{SQLIUNIO_F601B873}",
+      "ports": {
+        "web_service": 3000
+      }
+    }
+  },
+  "lab_9b5e5278": {
+    "lab_id": "lab_9b5e5278",
+    "user_id": "user_ab3866e73da4",
+    "session_token": "f9596ffe-4063-4c28-9283-223722b7c4aa",
+    "created_at": "2026-04-20T12:33:54.512358",
+    "expires_at": "2026-04-20T14:33:54.512348",
+    "service_urls": {
+      "app": "http://localhost:3000"
+    },
+    "par_time": 312.33,
+    "lab_dir": "workspace/lab_9b5e5278",
+    "status": "active",
+    "challenge": {
+      "title": "sqli_union Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "medium",
+      "flag": "CTF{SQLIUNIO_6AE22D74}",
+      "ports": {
+        "web_service": 3000
+      }
+    }
   }
 }

@@ -12,7 +12,7 @@ import os
 import sys
 
 OLLAMA_BASE = os.getenv("LLM_API_BASE", "http://localhost:11434")
-MODEL = os.getenv("LLM_MODEL", "qwen3.6:35b-a3b").replace("ollama/", "").replace("ollama_chat/", "")
+MODEL = os.getenv("LLM_MODEL", "qwen3:30b-a3b").replace("ollama/", "").replace("ollama_chat/", "")
 TIMEOUT = 300  # Allow 5 minutes for debug so we can see full timing
 
 
