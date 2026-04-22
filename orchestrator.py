@@ -19,7 +19,7 @@ from config import MAX_RETRIES, WORKSPACE_DIR, VALIDATOR_ENABLED, MAX_GENERATION
 from tools.register_lab import RegisterLabTool
 from sandbox import DockerSandbox
 from agent import ReActAgent
-from lightweight_validator import run_validation
+from hacker_agent import run_validation
 from llm.client import unload_ollama_model, wait_for_ollama
 
 
