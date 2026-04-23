@@ -1,0 +1,6 @@
+services:
+  web:
+    build: .
+    container_name: sqli_union_lab
+    ports:
+      - "3000:3000"

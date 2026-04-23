@@ -1171,5 +1171,143 @@
         "web_service": 3001
       }
     }
+  },
+  "lab_c79cbc89": {
+    "lab_id": "lab_c79cbc89",
+    "user_id": "user_ab3866e73da4",
+    "session_token": "f2484e93-5ac0-43b2-afa2-5b289ce358ca",
+    "created_at": "2026-04-23T04:21:43.515199",
+    "expires_at": "2026-04-23T06:21:43.515187",
+    "service_urls": {
+      "app": "http://localhost:3000"
+    },
+    "par_time": 801.07,
+    "lab_dir": "workspace/lab_c79cbc89",
+    "status": "active",
+    "challenge": {
+      "title": "Custom Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "easy",
+      "flag": "CTF{RCE_39CA6728}",
+      "ports": {
+        "web_service": 3000
+      }
+    }
+  },
+  "lab_fd6aa448": {
+    "lab_id": "lab_fd6aa448",
+    "user_id": "user_ab3866e73da4",
+    "session_token": "db4a3202-1965-46c1-bca5-dbe473d47602",
+    "created_at": "2026-04-23T05:43:25.084356",
+    "expires_at": "2026-04-23T07:43:25.084344",
+    "service_urls": {
+      "app": "http://localhost:3000"
+    },
+    "par_time": 389.76,
+    "lab_dir": "workspace/lab_fd6aa448",
+    "status": "active",
+    "challenge": {
+      "title": "Custom Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "medium",
+      "flag": "CTF{RCE_122F1578}",
+      "ports": {
+        "web_service": 3000
+      }
+    }
+  },
+  "lab_c8880f92": {
+    "lab_id": "lab_c8880f92",
+    "user_id": "user_ab3866e73da4",
+    "session_token": "8d2f791f-5d2a-4e80-875d-91200e29ec71",
+    "created_at": "2026-04-23T05:51:58.049878",
+    "expires_at": "2026-04-23T07:51:58.049867",
+    "service_urls": {
+      "app": "http://localhost:3000"
+    },
+    "par_time": 253.16,
+    "lab_dir": "workspace/lab_c8880f92",
+    "status": "active",
+    "challenge": {
+      "title": "sqli_union Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "medium",
+      "flag": "CTF{SQLIUNIO_B9834372}",
+      "ports": {
+        "web_service": 3000
+      }
+    }
+  },
+  "lab_f0dbcd25": {
+    "lab_id": "lab_f0dbcd25",
+    "user_id": "user_ab3866e73da4",
+    "session_token": "15b092b5-c454-4f3b-96fc-fe0c118af64b",
+    "created_at": "2026-04-23T06:12:44.902390",
+    "expires_at": "2026-04-23T08:12:44.902378",
+    "service_urls": {
+      "app": "http://localhost:3000"
+    },
+    "par_time": 219.69,
+    "lab_dir": "workspace/lab_f0dbcd25",
+    "status": "active",
+    "challenge": {
+      "title": "sqli_union Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "easy",
+      "flag": "CTF{SQLIUNIO_2136FA8E}",
+      "ports": {
+        "web_service": 3000
+      }
+    }
+  },
+  "lab_dd6e0e45": {
+    "lab_id": "lab_dd6e0e45",
+    "user_id": "user_ab3866e73da4",
+    "session_token": "d9eb4723-8b8e-468f-a45c-d4b5777a916d",
+    "created_at": "2026-04-23T06:51:26.485248",
+    "expires_at": "2026-04-23T08:51:26.485236",
+    "service_urls": {
+      "app": "http://localhost:3000"
+    },
+    "par_time": 364.58,
+    "lab_dir": "workspace/lab_dd6e0e45",
+    "status": "active",
+    "challenge": {
+      "title": "sqli_union Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "easy",
+      "flag": "CTF{SQLIUNIO_DFCA85FD}",
+      "ports": {
+        "web_service": 3000
+      }
+    }
+  },
+  "lab_7045c0ca": {
+    "lab_id": "lab_7045c0ca",
+    "user_id": "user_ab3866e73da4",
+    "session_token": "db3ccf3b-f68d-4a3b-8dac-e116d29fa5b1",
+    "created_at": "2026-04-23T06:56:16.024730",
+    "expires_at": "2026-04-23T08:56:16.024719",
+    "service_urls": {
+      "app": "http://localhost:3000"
+    },
+    "par_time": 58.54,
+    "lab_dir": "workspace/lab_7045c0ca",
+    "status": "active",
+    "challenge": {
+      "title": "ssrf Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "easy",
+      "flag": "CTF{SSRF_6DB7CD5D}",
+      "ports": {
+        "web_service": 3000
+      }
+    }
   }
 }
