@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <title><%= title %></title>
+  <style>
+    body { margin:0; font-family: Arial, sans-serif; background:#1a1a2e; color:#eaeaea; }
+    .wrap { min-height:100vh; display:flex; align-items:center; justify-content:center; }
+    .card { width:760px; background:#16213e; padding:24px; border-radius:12px; box-shadow:0 8px 24px rgba(0,0,0,.35); }
+    h1 { margin-top:0; }
+    a { color:#7dd3fc; }
+    pre { background:#0b2447; padding:12px; border-radius:8px; overflow:auto; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1><%= title %></h1>
+      <p><%= message %></p>
+      <pre><%= output %></pre>
+      <p><a href="/">Return to Admin</a></p>
+    </div>
+  </div>
+</body>
+</html>

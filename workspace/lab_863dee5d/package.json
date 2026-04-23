@@ -1,0 +1,13 @@
+{
+  "name": "team-notes-portal",
+  "version": "1.0.0",
+  "description": "CTF lab - prototype pollution to EJS RCE",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ejs": "3.1.9",
+    "express": "4.18.2"
+  }
+}

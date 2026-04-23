@@ -1,0 +1,26 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>New Snippet</title>
+  <%- style %>
+</head>
+<body>
+  <div class="card">
+    <h1>Create Snippet</h1>
+    <nav>
+      <a href="/">Home</a>
+      <a href="/preview">Preview</a>
+      <a href="/settings">Settings</a>
+    </nav>
+    <form method="POST" action="/new">
+      <label>Title</label>
+      <input name="title" placeholder="Snippet title" />
+      <label>Body</label>
+      <textarea name="body" rows="8" placeholder="Write snippet content..."></textarea>
+      <button type="submit">Save Snippet</button>
+    </form>
+  </div>
+</body>
+</html>

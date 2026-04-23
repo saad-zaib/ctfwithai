@@ -24,7 +24,8 @@ import subprocess
 from pathlib import Path
 from typing import Optional
 
-from llm.client import call_llm, wait_for_ollama, unload_ollama_model
+from llm.client import call_llm, wait_for_ollama, unload_ollama_model, probe_llm, _is_ollama
+from config import VALIDATOR_MODEL
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +83,34 @@ def _tool_read_file(workspace_dir: str, path: str) -> str:
         return f"ERROR reading '{path}': {e}"
 
 
+def _strip_response_noise(body: str) -> str:
+    """Strip CSS, scripts, <head>, and HTML boilerplate to save tokens.
+    Works for HTML, React bundles, and any web framework output."""
+    # Remove <style>...</style> blocks
+    body = re.sub(r'<style[^>]*>.*?</style>', '', body, flags=re.DOTALL | re.IGNORECASE)
+    # Remove <script>...</script> blocks
+    body = re.sub(r'<script[^>]*>.*?</script>', '', body, flags=re.DOTALL | re.IGNORECASE)
+    # Remove <head>...</head> (meta tags, link tags, etc.)
+    body = re.sub(r'<head[^>]*>.*?</head>', '', body, flags=re.DOTALL | re.IGNORECASE)
+    # Remove HTML comments
+    body = re.sub(r'<!--.*?-->', '', body, flags=re.DOTALL)
+    # Remove SVG blocks (React/Next.js icons)
+    body = re.sub(r'<svg[^>]*>.*?</svg>', '[SVG]', body, flags=re.DOTALL | re.IGNORECASE)
+    # Strip ALL HTML tags but keep inner text
+    body = re.sub(r'<[^>]+>', ' ', body)
+    # Decode common HTML entities
+    body = body.replace('&amp;', '&').replace('&lt;', '<').replace('&gt;', '>') \
+                .replace('&#39;', "'").replace('&quot;', '"').replace('&nbsp;', ' ')
+    # Collapse excessive whitespace / newlines
+    body = re.sub(r'\n\s*\n', '\n', body)
+    body = re.sub(r'  +', ' ', body)
+    return body.strip()
+
+
+# Track ETags to detect duplicate responses
+_response_etag_cache: dict[str, int] = {}
+
+
 def _tool_http_request(url: str, method: str = "GET",
                        payload: str = "", headers: str = "",
                        content_type: str = "application/json") -> str:
@@ -106,12 +135,35 @@ def _tool_http_request(url: str, method: str = "GET",
             else:
                 kwargs["data"] = payload
         resp = req.request(**kwargs)
-        body = resp.text[:3000]
-        return f"HTTP {resp.status_code}\nHeaders: {dict(resp.headers)}\nBody:\n{body}"
+
+        # Response deduplication: if ETag matches a previous response, skip body
+        etag = resp.headers.get('ETag', '')
+        if etag and etag in _response_etag_cache:
+            _response_etag_cache[etag] += 1
+            return (
+                f"HTTP {resp.status_code} (same response as before, ETag repeated "
+                f"{_response_etag_cache[etag]}x). Try a DIFFERENT endpoint or payload."
+            )
+        if etag:
+            _response_etag_cache[etag] = 1
+
+        body = resp.text[:8000]
+        # Strip HTML/JS/CSS noise to save tokens
+        ct = resp.headers.get('Content-Type', '')
+        if 'html' in ct or 'javascript' in ct or body.strip().startswith('<'):
+            body = _strip_response_noise(body)
+        # Final cap after stripping
+        if len(body) > 3000:
+            body = body[:3000] + '\n... [truncated]'
+        # Minimize headers — only keep useful ones
+        useful_headers = {k: v for k, v in resp.headers.items()
+                          if k.lower() in ('content-type', 'location', 'set-cookie',
+                                           'www-authenticate', 'x-powered-by')}
+        return f"HTTP {resp.status_code}\nHeaders: {useful_headers}\nBody:\n{body}"
     except req.exceptions.ConnectionError:
         return f"ERROR: Could not connect to {url}"
     except req.exceptions.Timeout:
-        return f"ERROR: Request timed out — {url}"
+        return f"ERROR: Request timed out - {url}"
     except Exception as e:
         return f"ERROR: {type(e).__name__}: {e}"
 
@@ -238,8 +290,11 @@ def _build_system_prompt(spec: dict, service_url: str) -> str:
         # Generalist mode: serialize context blob
         import json as _json
         ctx = spec["context"]
-        vuln_type = ctx.get("vuln_summary", "") or ctx.get("summary", "") or "custom vulnerability"
-        context_block = _json.dumps(ctx, indent=2, default=str)
+        if isinstance(ctx, dict):
+            vuln_type = ctx.get("vuln_summary", "") or ctx.get("summary", "") or "custom vulnerability"
+        else:
+            vuln_type = str(ctx)[:100]
+        context_block = _json.dumps(ctx, indent=2, default=str) if isinstance(ctx, dict) else str(ctx)
 
     # Build the vuln reference section
     vuln_reference = ""
@@ -293,11 +348,17 @@ so variable names, endpoint paths, and code patterns will differ from standard e
   * XSS: <script>alert(1)</script>, <img src=x onerror=alert(1)>
   * JWT: Try alg:none, weak secret brute-force, token manipulation
   * NoSQLi: {{"$gt": ""}}, {{"$ne": ""}}, {{"$regex": ".*"}}
-- If your exploit works and the flag is confirmed, call PASS immediately.
-- You may ONLY call FAIL after you have exhausted all {MAX_EXPLOIT_ATTEMPTS} exploit attempts.
-  Do NOT call FAIL based on code review alone.
 - NEVER loop or retry the same exploit. Each attempt must be DIFFERENT.
 - You can use the search_web tool to look up specific CVEs, POCs, or payload syntax if you are stuck.
+
+== PASS / FAIL RULES (STRICT) ==
+- PASS means: "I successfully exploited the vulnerability AND saw the flag in an HTTP response or script output."
+- FAIL means: "I tried multiple exploits and could NOT retrieve the flag."
+- You may ONLY call PASS if the flag string (CTF{{...}}) appeared in a tool output (http_request or run_exploit_script).
+- If you could NOT confirm the flag, you MUST call FAIL, NEVER PASS.
+- Calling PASS when you did not see the flag is a CRITICAL ERROR — the system will reject it.
+- You may ONLY call FAIL after you have exhausted all {MAX_EXPLOIT_ATTEMPTS} exploit attempts.
+  Do NOT call FAIL based on code review alone.
 
 == OUTPUT FORMAT ==
 Output EXACTLY ONE tool call at a time. Wait for the result before calling the next tool.
@@ -355,41 +416,100 @@ def _parse_tool_call(text: str):
     return tool_name, args
 
 
+def _extract_json_from_raw(raw: str) -> dict:
+    """Best-effort JSON extraction from a raw string.
+    Handles trailing garbage, missing closing braces, etc."""
+    raw = raw.strip()
+    if not raw.startswith("{"):
+        return {}
+    # Try direct parse first
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        pass
+    # Find the last balanced closing brace
+    depth = 0
+    end = -1
+    in_str = False
+    escape = False
+    for i, ch in enumerate(raw):
+        if escape:
+            escape = False
+            continue
+        if ch == '\\':
+            escape = True
+            continue
+        if ch == '"' and not escape:
+            in_str = not in_str
+            continue
+        if in_str:
+            continue
+        if ch == '{':
+            depth += 1
+        elif ch == '}':
+            depth -= 1
+            if depth == 0:
+                end = i
+                break
+    if end > 0:
+        try:
+            return json.loads(raw[:end + 1])
+        except json.JSONDecodeError:
+            pass
+    return {}
+
+
 def _parse_all_tool_calls(text: str) -> list:
     """
     Parse ALL <tool>...</tool> <args>...</args> pairs from LLM output.
     Returns a list of (tool_name, args) tuples in order.
+    Handles missing </args> tags (common with smaller models).
     """
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
 
-    # Find all tool/args pairs by iterating through all matches
     tool_pattern = re.compile(r"<tool>\s*(.*?)\s*</tool>", re.DOTALL | re.IGNORECASE)
+    # Primary: proper <args>...</args> tags
     args_pattern = re.compile(r"<args>\s*(.*?)\s*</args>", re.DOTALL | re.IGNORECASE)
+    # Fallback: <args> without closing tag — grab everything after it
+    args_fallback = re.compile(r"<args>\s*(\{.*)", re.DOTALL | re.IGNORECASE)
 
     tool_matches = list(tool_pattern.finditer(text))
-    args_matches = list(args_pattern.finditer(text))
+    args_proper = list(args_pattern.finditer(text))
 
     results = []
     for i, tool_match in enumerate(tool_matches):
         tool_name = tool_match.group(1).strip().split("\n")[0].strip()
         args = {}
-
-        # Find the args block that comes AFTER this tool tag
         tool_end = tool_match.end()
-        for args_match in args_matches:
-            if args_match.start() >= tool_end:
-                raw = args_match.group(1).strip()
-                if raw.startswith("{"):
-                    try:
-                        args = json.loads(raw)
-                    except json.JSONDecodeError:
-                        try:
-                            last_brace = raw.rfind("}")
-                            if last_brace != -1:
-                                args = json.loads(raw[:last_brace + 1])
-                        except json.JSONDecodeError:
-                            logger.warning(f"[Hacker Agent] JSON parse failed for '{tool_name}': {raw[:200]}")
-                break  # only use the FIRST args block after this tool tag
+
+        # Determine the boundary for this tool's args (next <tool> tag or end of text)
+        next_tool_start = tool_matches[i + 1].start() if i + 1 < len(tool_matches) else len(text)
+        region = text[tool_end:next_tool_start]
+
+        # Try 1: proper <args>...</args> in this region
+        found = False
+        for am in args_proper:
+            if am.start() >= tool_end and am.end() <= next_tool_start:
+                args = _extract_json_from_raw(am.group(1).strip())
+                found = True
+                break
+
+        # Try 2: fallback — <args>{...  (no closing tag)
+        if not found:
+            fb = args_fallback.search(region)
+            if fb:
+                args = _extract_json_from_raw(fb.group(1).strip())
+                if args:
+                    found = True
+
+        # Try 3: last resort — find any JSON object in the region
+        if not found:
+            json_match = re.search(r'\{.*\}', region, re.DOTALL)
+            if json_match:
+                args = _extract_json_from_raw(json_match.group(0))
+
+        if not args and tool_name not in ('PASS', 'FAIL'):
+            logger.warning(f"[Hacker Agent] Could not parse args for '{tool_name}' — region: {region[:200]}")
 
         results.append((tool_name, args))
 
@@ -397,6 +517,18 @@ def _parse_all_tool_calls(text: str) -> list:
 
 
 # ── Tool Executor ────────────────────────────────────────────────────────────
+
+def _rewrite_url(url: str, service_url: str) -> str:
+    """Auto-fix port mismatch: LLM reads app.listen(3000) from source
+    but the actual service is on a dynamically allocated port."""
+    if not service_url:
+        return url
+    from urllib.parse import urlparse
+    correct = urlparse(service_url)
+    correct_port = correct.port or 80
+    # Rewrite localhost:<any_port> to localhost:<correct_port>
+    return re.sub(r'localhost:\d+', f'localhost:{correct_port}', url)
+
 
 def _execute_tool(tool_name: str, args: dict, workspace_dir: str, service_url: str, sandbox=None, flag: str = "") -> str:
     """Execute a validator tool and return its output."""
@@ -413,7 +545,7 @@ def _execute_tool(tool_name: str, args: dict, workspace_dir: str, service_url: s
         return result.replace(flag, "[REDACTED_FLAG]") if flag else result
 
     elif tool_name == "http_request":
-        url = args.get("url", service_url)
+        url = _rewrite_url(args.get("url", service_url), service_url)
         return _tool_http_request(
             url=url,
             method=args.get("method", "GET"),
@@ -463,7 +595,7 @@ class ValidatorDebugLogger:
         self._write(f"\n── Iteration {iteration} ──")
         self._write(f"Tool: {tool_name}")
         self._write(f"Args: {json.dumps(args, indent=2, default=str)[:500]}")
-        self._write(f"Output: {output[:1000]}")
+        self._write(f"Output: {output[:16000]}")
 
     def log_llm(self, role: str, content: str):
         self._write(f"\n[LLM {role.upper()}]")
@@ -515,11 +647,12 @@ class HackerAgent:
 
         start = time.time()
 
-        # Check Ollama health
-        if not wait_for_ollama(max_wait=30):
-            logger.warning("[Hacker Agent] Ollama unresponsive. Skipping validation.")
-            return self._result(start, False, False, "ollama_unavailable",
-                                "Ollama is unresponsive. Skipping validation.")
+        # Check LLM health (Ollama needs explicit check; Bedrock/cloud are always ready)
+        if _is_ollama():
+            if not wait_for_ollama(max_wait=30):
+                logger.warning("[Hacker Agent] Ollama unresponsive. Skipping validation.")
+                return self._result(start, False, False, "ollama_unavailable",
+                                    "Ollama is unresponsive. Skipping validation.")
 
         try:
             # ── Layer 3: Check for unintended flag exposure (pure Python, no LLM) ──
@@ -619,6 +752,9 @@ class HackerAgent:
 
     def _run_loop(self, start: float) -> dict:
         """The main ReAct loop — read code, craft exploit, check flag."""
+        # Clear the ETag cache for this new validation session
+        _response_etag_cache.clear()
+        
         system_prompt = _build_system_prompt(self.spec, self.service_url)
 
         messages = [
@@ -656,6 +792,7 @@ class HackerAgent:
                     temperature=0.3,
                     max_tokens=4096,
                     conversation=messages,
+                    model_override=VALIDATOR_MODEL or None,
                 )
             except Exception as e:
                 logger.error(f"[Hacker Agent] LLM call failed: {e}")
@@ -697,10 +834,62 @@ class HackerAgent:
             for tool_name, args in all_calls:
                 if tool_name.upper() == "PASS":
                     summary = args.get("summary", "Vulnerability confirmed.")
-                    logger.info(f"[Hacker Agent] ✅ PASS — {summary}")
-                    # Bug 3 fix: only check tool OUTPUTS for flag presence,
-                    # not the full messages list (which contains system prompt with flag)
                     found_flag = any(self.flag in o for o in tool_outputs)
+
+                    # ── Semantic guard: reject PASS with negative language ──
+                    _negative_phrases = [
+                        "could not confirm", "unable to", "did not find",
+                        "not confirmed", "cannot confirm", "couldn't confirm",
+                        "failed to", "not exploitable", "not vulnerable",
+                        "could not exploit", "no flag", "not found",
+                        "incomplete", "was not completed",
+                    ]
+                    summary_lower = summary.lower()
+                    has_negative = any(neg in summary_lower for neg in _negative_phrases)
+
+                    if has_negative:
+                        logger.warning(
+                            f"[Hacker Agent] ⚠️ PASS REJECTED — summary contains negative language: {summary[:150]}"
+                        )
+                        messages.append({
+                            "role": "user",
+                            "content": (
+                                "⚠️ Your PASS was REJECTED. Your summary says you could NOT confirm the vulnerability. "
+                                "PASS means the flag was found in a response. If you could not confirm it, call FAIL instead. "
+                                "If you believe the exploit worked, try again and look for the flag string in the response."
+                            ),
+                        })
+                        continue  # skip this PASS, continue the loop
+
+                    if not found_flag and exploit_attempts > 0:
+                        logger.warning(
+                            f"[Hacker Agent] ⚠️ PASS REJECTED — flag never appeared in tool outputs"
+                        )
+                        messages.append({
+                            "role": "user",
+                            "content": (
+                                "⚠️ Your PASS was REJECTED. The flag string was never found in any HTTP response "
+                                "or exploit script output. You must actually retrieve the flag before calling PASS. "
+                                "Try a different exploit payload. If you truly cannot retrieve it, call FAIL."
+                            ),
+                        })
+                        continue  # skip this PASS, continue the loop
+
+                    if exploit_attempts == 0:
+                        logger.warning(
+                            f"[Hacker Agent] ⚠️ PASS REJECTED — no exploit attempts made"
+                        )
+                        messages.append({
+                            "role": "user",
+                            "content": (
+                                "⚠️ Your PASS was REJECTED. You have not made any exploit attempts yet. "
+                                "You must send at least one http_request or run_exploit_script to test the "
+                                "vulnerability before calling PASS."
+                            ),
+                        })
+                        continue
+
+                    logger.info(f"[Hacker Agent] ✅ PASS — {summary}")
                     self.debug_logger.log_result(True, found_flag, time.time() - start, summary)
                     return self._result(start, True, found_flag, "passed", summary)
 
@@ -749,8 +938,8 @@ class HackerAgent:
             # Track ALL tool outputs for accurate flag detection (Bug 3 fix)
             tool_outputs.append(output)
 
-            # Truncate for context
-            truncated = output[:2000] if len(output) > 2000 else output
+            # Truncate for context (bumped from 2000 for frontier models)
+            truncated = output[:16000] if len(output) > 16000 else output
             self.debug_logger.log_iteration(iteration, tool_name, args, truncated)
             logger.info(f"[Hacker Agent] 🛠 {tool_name} → {truncated[:200]}")
 
@@ -820,6 +1009,7 @@ class HackerAgent:
                 temperature=0.1,
                 max_tokens=1024,
                 conversation=messages,
+                model_override=VALIDATOR_MODEL or None,
             )
             # Strip think tags if any
             import re as _re

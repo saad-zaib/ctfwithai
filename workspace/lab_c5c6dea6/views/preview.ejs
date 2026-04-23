@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Preview - <%= snippet.title %></title>
+  <style>
+    body { background:#1a1a2e; color:#fff; font-family:Arial,sans-serif; margin:0; }
+    .wrap { min-height:100vh; display:flex; align-items:center; justify-content:center; padding:24px; }
+    .card { width:800px; max-width:95%; background:#16213e; border-radius:14px; padding:24px; box-shadow:0 12px 30px rgba(0,0,0,.35); }
+    pre { white-space:pre-wrap; background:#0f3460; padding:12px; border-radius:8px; }
+    a { color:#ffd369; text-decoration:none; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h2><%= snippet.title %></h2>
+      <pre><%= snippet.content %></pre>
+      <p><a href="/">← Back</a></p>
+    </div>
+  </div>
+</body>
+</html>

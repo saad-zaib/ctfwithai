@@ -8,12 +8,24 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # ─────────────────────────────────────────────
-# LLM PROVIDER
+# PROVIDER SELECTION
 # ─────────────────────────────────────────────
-LLM_MODEL = os.getenv(
-    "LLM_MODEL",
-    os.getenv("QWEN_MODEL_NAME", "ollama_chat/qwen3:30b-a3b"),
-)
+USE_AZURE = os.getenv("USE_AZURE", "false").lower() == "true"
+USE_AWS = os.getenv("USE_AWS", "false").lower() == "true"
+
+if USE_AZURE and USE_AWS:
+    raise ValueError("Configuration Error: Cannot set both USE_AZURE and USE_AWS to true.")
+
+if USE_AZURE:
+    LLM_MODEL = os.getenv("AZURE_LLM_MODEL", "azure/gpt-4o")
+    VALIDATOR_MODEL = os.getenv("AZURE_VALIDATOR_MODEL", "azure/gpt-4o-mini")
+elif USE_AWS:
+    LLM_MODEL = os.getenv("AWS_LLM_MODEL", "bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0")
+    VALIDATOR_MODEL = os.getenv("AWS_VALIDATOR_MODEL", "bedrock/us.anthropic.claude-haiku-4-5-20251001-v1:0")
+else:
+    # Fallback (e.g. Ollama)
+    LLM_MODEL = os.getenv("LLM_MODEL", os.getenv("QWEN_MODEL_NAME", "ollama_chat/qwen3:30b-a3b"))
+    VALIDATOR_MODEL = os.getenv("VALIDATOR_MODEL", "")
 
 LLM_API_BASE = os.getenv(
     "LLM_API_BASE",
@@ -21,9 +33,33 @@ LLM_API_BASE = os.getenv(
 )
 
 LLM_API_KEY  = os.getenv("LLM_API_KEY", os.getenv("OPENAI_API_KEY", ""))
-LLM_TIMEOUT  = int(os.getenv("LLM_TIMEOUT", os.getenv("QWEN_TIMEOUT", "1800")))
+LLM_TIMEOUT  = int(os.getenv("LLM_TIMEOUT", os.getenv("QWEN_TIMEOUT", "300")))
 LLM_TEMPERATURE = float(os.getenv("LLM_TEMPERATURE", "0.3"))
-LLM_MAX_TOKENS  = int(os.getenv("LLM_MAX_TOKENS", "8192"))
+LLM_MAX_TOKENS  = int(os.getenv("LLM_MAX_TOKENS", "16384" if (USE_AZURE or USE_AWS) else "8192"))
+
+# ─────────────────────────────────────────────
+# CONTEXT WINDOW (auto-scales with provider)
+# ─────────────────────────────────────────────
+# Frontier models (GPT-5, Claude, Qwen 200B+) have 128K-200K context.
+# Local models (Qwen 30B via Ollama) typically have 32K.
+_IS_FRONTIER = USE_AZURE or USE_AWS
+CONTEXT_HISTORY_WINDOW = int(os.getenv("CONTEXT_HISTORY_WINDOW", "120" if _IS_FRONTIER else "60"))
+CONTEXT_RECENT_FULL    = int(os.getenv("CONTEXT_RECENT_FULL", "40" if _IS_FRONTIER else "15"))
+CONTEXT_COMPRESS_THRESHOLD = int(os.getenv("CONTEXT_COMPRESS_THRESHOLD", "1200" if _IS_FRONTIER else "600"))
+
+# ─────────────────────────────────────────────
+# AWS BEDROCK
+# ─────────────────────────────────────────────
+AWS_ACCESS_KEY_ID     = os.getenv("AWS_ACCESS_KEY_ID", "")
+AWS_SECRET_ACCESS_KEY = os.getenv("AWS_SECRET_ACCESS_KEY", "")
+AWS_REGION_NAME       = os.getenv("AWS_REGION_NAME", "us-east-1")
+
+# ─────────────────────────────────────────────
+# AZURE FOUNDRY (OPENAI)
+# ─────────────────────────────────────────────
+AZURE_API_KEY     = os.getenv("AZURE_API_KEY", "")
+AZURE_API_BASE    = os.getenv("AZURE_API_BASE", "")
+AZURE_API_VERSION = os.getenv("AZURE_API_VERSION", "2024-02-15-preview")
 
 # ─────────────────────────────────────────────
 # BACKWARD COMPAT

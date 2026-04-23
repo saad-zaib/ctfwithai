@@ -21,7 +21,7 @@ import threading
 from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Any
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, BackgroundTasks
@@ -165,16 +165,11 @@ class LabSpec(BaseModel):
     # tech_stack, source_content, etc.). The engine doesn't care about
     # key names — it serializes the entire dict and injects it into
     # the AI 2 system prompt as-is.
-    context: Optional[dict] = None
+    context: Optional[Any] = None
 
-    @model_validator(mode="after")
-    def require_vuln_or_context(self):
-        if not self.vuln_type and not self.context:
-            raise ValueError(
-                "Must provide either 'vuln_type' (for skill-based generation) "
-                "or 'context' (for generalist generation)"
-            )
-        return self
+    model_config = {
+        "extra": "allow"
+    }
 
 
 class FlagSubmission(BaseModel):
@@ -425,13 +420,18 @@ def _run_generation_sync(job_id: str, spec: dict):
         if job_id in _generation_queue:
             _generation_queue.remove(job_id)
         jobs[job_id]["status"] = "running"
+        jobs[job_id]["phase"] = "starting"
         jobs[job_id]["queue_position"] = 0
         logger.info(f"Job {job_id} acquired generation lock — starting now")
+
+        def update_phase(phase: str):
+            jobs[job_id]["phase"] = phase
 
         try:
             result = orchestrator.generate_lab(
                 spec=spec,
                 user_id=spec.get("user_id", "anonymous"),
+                status_callback=update_phase,
             )
             jobs[job_id]["status"] = "done" if result["status"] == "success" else "failed"
             jobs[job_id]["result"] = result

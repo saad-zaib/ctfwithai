@@ -1,0 +1,9 @@
+version: '3.8'
+services:
+  web:
+    build: .
+    container_name: team-notes-portal
+    ports:
+      - "3001:3000"
+    environment:
+      - FLAG=CTF{pr0t0typ3_p0llut10n_t0_rc3_m4g1c}

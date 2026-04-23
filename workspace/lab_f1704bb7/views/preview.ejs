@@ -1,0 +1,26 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Preview</title>
+  <%- style %>
+</head>
+<body>
+  <div class="card">
+    <h1>Snippet Preview</h1>
+    <nav>
+      <a href="/">Home</a>
+      <a href="/new">New Snippet</a>
+      <a href="/settings">Settings</a>
+    </nav>
+    <form method="POST" action="/preview">
+      <label>Input</label>
+      <textarea name="input" rows="6" placeholder="Text to preview..."><%= input %></textarea>
+      <button type="submit">Render</button>
+    </form>
+    <h2>Output</h2>
+    <pre><%= output %></pre>
+  </div>
+</body>
+</html>

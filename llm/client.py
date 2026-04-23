@@ -2,8 +2,9 @@
 llm/client.py
 
 Universal LLM client.
-- Ollama: Direct HTTP to /api/chat (bypasses LiteLLM's broken timeout handling)
-- Cloud (OpenAI, Anthropic, etc.): Uses LiteLLM as before
+- Ollama:  Direct HTTP to /api/chat (bypasses LiteLLM's broken timeout handling)
+- Bedrock: AWS Bedrock via LiteLLM (boto3 credential chain, no api_key)
+- Cloud:   OpenAI, Anthropic direct, etc. via LiteLLM
 
 The startup probe auto-detects the provider and uses the appropriate health check.
 """
@@ -24,6 +25,12 @@ from config import (
     LLM_TIMEOUT,
     LLM_TEMPERATURE,
     LLM_MAX_TOKENS,
+    AWS_ACCESS_KEY_ID,
+    AWS_SECRET_ACCESS_KEY,
+    AWS_REGION_NAME,
+    AZURE_API_KEY,
+    AZURE_API_BASE,
+    AZURE_API_VERSION,
 )
 
 logger = logging.getLogger(__name__)
@@ -63,8 +70,17 @@ def get_stats() -> dict:
 
 # ── Provider Detection ────────────────────────────────────────────────────────
 
-def _is_ollama() -> bool:
-    return any(p in LLM_MODEL.lower() for p in ["ollama", "ollama_chat"])
+def _is_ollama(model: str = "") -> bool:
+    m = (model or LLM_MODEL).lower()
+    return any(p in m for p in ["ollama", "ollama_chat"])
+
+
+def _is_bedrock(model: str = "") -> bool:
+    return (model or LLM_MODEL).lower().startswith("bedrock/")
+
+
+def _is_azure(model: str = "") -> bool:
+    return (model or LLM_MODEL).lower().startswith("azure/")
 
 
 def _ollama_model_name() -> str:
@@ -74,11 +90,35 @@ def _ollama_model_name() -> str:
     return LLM_MODEL
 
 
+def _ensure_aws_env():
+    """Ensure AWS credentials are set in os.environ for boto3/LiteLLM."""
+    if AWS_ACCESS_KEY_ID and "AWS_ACCESS_KEY_ID" not in os.environ:
+        os.environ["AWS_ACCESS_KEY_ID"] = AWS_ACCESS_KEY_ID
+    if AWS_SECRET_ACCESS_KEY and "AWS_SECRET_ACCESS_KEY" not in os.environ:
+        os.environ["AWS_SECRET_ACCESS_KEY"] = AWS_SECRET_ACCESS_KEY
+    if AWS_REGION_NAME and "AWS_REGION_NAME" not in os.environ:
+        os.environ["AWS_REGION_NAME"] = AWS_REGION_NAME
+
+
+def _ensure_azure_env():
+    """Ensure Azure credentials are set in os.environ for LiteLLM."""
+    if AZURE_API_KEY and "AZURE_API_KEY" not in os.environ:
+        os.environ["AZURE_API_KEY"] = AZURE_API_KEY
+    if AZURE_API_BASE and "AZURE_API_BASE" not in os.environ:
+        os.environ["AZURE_API_BASE"] = AZURE_API_BASE
+    if AZURE_API_VERSION and "AZURE_API_VERSION" not in os.environ:
+        os.environ["AZURE_API_VERSION"] = AZURE_API_VERSION
+
+
 # ── Startup Health Check ─────────────────────────────────────────────────────
 
 def probe_llm() -> bool:
     if _is_ollama():
         return _probe_ollama()
+    if _is_bedrock():
+        return _probe_bedrock()
+    if _is_azure():
+        return _probe_azure()
     return _probe_cloud()
 
 
@@ -104,6 +144,43 @@ def _probe_ollama() -> bool:
         return True
     except Exception as e:
         logger.warning(f"LLM probe failed: {e}")
+        return False
+
+
+def _probe_bedrock() -> bool:
+    """Check AWS Bedrock connectivity with a tiny completion."""
+    _ensure_aws_env()
+    try:
+        from litellm import completion
+        resp = completion(
+            model=LLM_MODEL,
+            messages=[{"role": "user", "content": "ping"}],
+            max_tokens=5,
+            timeout=15,
+            # DO NOT pass api_key — Bedrock uses boto3 credential chain
+        )
+        logger.info(f"✅ LLM ready (Bedrock): {LLM_MODEL} in {AWS_REGION_NAME}")
+        return True
+    except Exception as e:
+        logger.warning(f"Bedrock probe failed: {e}")
+        return False
+
+
+def _probe_azure() -> bool:
+    """Check Azure Foundry connectivity with a tiny completion."""
+    _ensure_azure_env()
+    try:
+        from litellm import completion
+        resp = completion(
+            model=LLM_MODEL,
+            messages=[{"role": "user", "content": "ping"}],
+            max_tokens=20,
+            timeout=15,
+        )
+        logger.info(f"✅ LLM ready (Azure Foundry): {LLM_MODEL}")
+        return True
+    except Exception as e:
+        logger.warning(f"Azure probe failed: {e}")
         return False
 
 
@@ -265,6 +342,98 @@ def _call_ollama(
 
 
 
+# ── Bedrock Call via LiteLLM ──────────────────────────────────────────────────
+
+def _call_bedrock(
+    messages: list,
+    temperature: float,
+    max_tokens: int,
+    model: str = "",
+) -> str:
+    """Call AWS Bedrock via LiteLLM (handles boto3 internally)."""
+    from litellm import completion
+
+    _ensure_aws_env()
+    use_model = model or LLM_MODEL
+
+    logger.info(
+        f"Bedrock request: model={use_model}, msgs={len(messages)}, "
+        f"region={AWS_REGION_NAME}"
+    )
+
+    kwargs = {
+        "model": use_model,
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "timeout": LLM_TIMEOUT,
+        # DO NOT pass api_key — Bedrock uses boto3 credential chain
+    }
+
+    resp = completion(**kwargs)
+
+    # Track usage
+    usage = getattr(resp, "usage", None)
+    if usage:
+        in_tok = getattr(usage, "prompt_tokens", 0) or 0
+        out_tok = getattr(usage, "completion_tokens", 0) or 0
+        _stats.record(input_tokens=in_tok, output_tokens=out_tok)
+        logger.info(f"✅ Bedrock done — in: {in_tok} tok | out: {out_tok} tok")
+    else:
+        _stats.record()
+
+    text = resp.choices[0].message.content.strip()
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+
+    return text
+
+
+# ── Azure Call via LiteLLM ────────────────────────────────────────────────────
+
+def _call_azure(
+    messages: list,
+    temperature: float,
+    max_tokens: int,
+    model: str = "",
+) -> str:
+    """Call Azure Foundry via LiteLLM."""
+    import litellm
+    from litellm import completion
+
+    # GPT-5 models reject custom temperatures; this tells LiteLLM to auto-drop them
+    litellm.drop_params = True
+
+    _ensure_azure_env()
+    use_model = model or LLM_MODEL
+
+    logger.info(f"Azure Foundry request: model={use_model}, msgs={len(messages)}")
+
+    kwargs = {
+        "model": use_model,
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "timeout": LLM_TIMEOUT,
+    }
+
+    resp = completion(**kwargs)
+
+    # Track usage
+    usage = getattr(resp, "usage", None)
+    if usage:
+        in_tok = getattr(usage, "prompt_tokens", 0) or 0
+        out_tok = getattr(usage, "completion_tokens", 0) or 0
+        _stats.record(input_tokens=in_tok, output_tokens=out_tok)
+        logger.info(f"✅ Azure done — in: {in_tok} tok | out: {out_tok} tok")
+    else:
+        _stats.record()
+
+    text = resp.choices[0].message.content.strip()
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+
+    return text
+
+
 # ── Cloud Call via LiteLLM ────────────────────────────────────────────────────
 
 def _call_cloud(
@@ -313,9 +482,10 @@ def call_llm(
     max_tokens: int = LLM_MAX_TOKENS,
     json_mode: bool = False,
     conversation: Optional[list] = None,
+    model_override: Optional[str] = None,
 ) -> str:
     """
-    Call the LLM. Routes to Ollama (direct HTTP) or cloud (LiteLLM).
+    Call the LLM. Routes to Ollama, Bedrock, or cloud (LiteLLM).
 
     Args:
         system_prompt: Sets the LLM identity/role.
@@ -324,10 +494,14 @@ def call_llm(
         max_tokens:    Max response length.
         json_mode:     If True, instructs model to respond with raw JSON only.
         conversation:  Optional full conversation history (overrides system+user).
+        model_override: Optional model name to use instead of LLM_MODEL.
+                        Used by hacker_agent to call a different (cheaper) model.
 
     Returns:
         The model's response text (think-blocks stripped).
     """
+    effective_model = model_override or LLM_MODEL
+
     if json_mode:
         system_prompt += (
             "\n\nCRITICAL: Respond ONLY with valid JSON. "
@@ -343,8 +517,19 @@ def call_llm(
             {"role": "user", "content": user_prompt},
         ]
 
-    # Pick the right backend
-    backend_fn = _call_ollama if _is_ollama() else _call_cloud
+    # Pick the right backend based on the effective model
+    if _is_ollama(effective_model):
+        backend_fn = _call_ollama
+        call_args = (messages, temperature, max_tokens)
+    elif _is_bedrock(effective_model):
+        backend_fn = _call_bedrock
+        call_args = (messages, temperature, max_tokens, effective_model)
+    elif _is_azure(effective_model):
+        backend_fn = _call_azure
+        call_args = (messages, temperature, max_tokens, effective_model)
+    else:
+        backend_fn = _call_cloud
+        call_args = (messages, temperature, max_tokens)
 
     # Retry with exponential backoff
     max_retries = 3
@@ -352,7 +537,7 @@ def call_llm(
 
     for attempt in range(max_retries + 1):
         try:
-            return backend_fn(messages, temperature, max_tokens)
+            return backend_fn(*call_args)
 
         except Exception as e:
             last_error = e
@@ -402,6 +587,18 @@ async def call_llm_async(
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(
             None, _call_ollama, messages, temperature, max_tokens,
+        )
+    elif _is_bedrock():
+        # Run synchronous Bedrock call in a thread pool
+        loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(
+            None, _call_bedrock, messages, temperature, max_tokens, LLM_MODEL,
+        )
+    elif _is_azure():
+        # Run synchronous Azure call in a thread pool
+        loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(
+            None, _call_azure, messages, temperature, max_tokens, LLM_MODEL,
         )
     else:
         from litellm import acompletion

@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <title><%= title %></title>
+  <style>
+    body { margin:0; font-family: Arial, sans-serif; background:#1a1a2e; color:#eaeaea; }
+    .wrap { min-height:100vh; display:flex; align-items:center; justify-content:center; }
+    .card { width:760px; background:#16213e; padding:24px; border-radius:12px; box-shadow:0 8px 24px rgba(0,0,0,.35); }
+    h1 { margin-top:0; }
+    a { color:#7dd3fc; }
+    textarea, input, button { width:100%; margin-top:10px; border-radius:8px; border:1px solid #2f3b5f; }
+    textarea, input { background:#0f3460; color:#fff; padding:10px; }
+    button { background:#e94560; color:#fff; padding:12px; cursor:pointer; border:none; font-weight:bold; }
+    button:hover { opacity:.95; }
+    pre { background:#0b2447; padding:12px; border-radius:8px; overflow:auto; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>SnippetBox Admin</h1>
+      <p>Manage UI settings for your snippet dashboard.</p>
+      <p><a href="/snippets">View Snippets</a></p>
+
+      <h3>Current Config</h3>
+      <pre><%= configPreview %></pre>
+
+      <h3>Update Settings (JSON)</h3>
+      <form method="POST" action="/admin/settings">
+        <textarea name="settings" rows="10">{"theme":"midnight","renderOptions":{"client":false}}</textarea>
+        <button type="submit">Apply Settings</button>
+      </form>
+    </div>
+  </div>
+</body>
+</html>

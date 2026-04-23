@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SnippetBox</title>
+  <style>
+    body { background:#1a1a2e; color:#fff; font-family:Arial,sans-serif; margin:0; }
+    .wrap { min-height:100vh; display:flex; align-items:center; justify-content:center; padding:24px; }
+    .card { width:900px; max-width:95%; background:#16213e; border-radius:14px; padding:24px; box-shadow:0 12px 30px rgba(0,0,0,.35); }
+    h1 { margin-top:0; }
+    form { display:grid; gap:12px; margin-bottom:20px; }
+    input, textarea { width:100%; background:#0f3460; border:1px solid #2e4f7a; color:#fff; border-radius:8px; padding:10px; }
+    button { background:#e94560; color:#fff; border:none; padding:10px 14px; border-radius:8px; cursor:pointer; font-weight:bold; }
+    .list { margin-top:16px; }
+    .item { background:#0f3460; border-radius:8px; padding:12px; margin-bottom:10px; display:flex; justify-content:space-between; align-items:center; }
+    a { color:#ffd369; text-decoration:none; font-weight:bold; }
+    .hint { color:#b8c1ec; font-size:13px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>SnippetBox</h1>
+      <p class="hint">Create a snippet and optional metadata JSON for rendering preferences.</p>
+
+      <form method="POST" action="/create">
+        <input name="title" placeholder="Snippet title" required />
+        <textarea name="content" rows="5" placeholder="Snippet content"></textarea>
+        <textarea name="meta" rows="5" placeholder='Metadata JSON, e.g. {"theme":"dark"}'></textarea>
+        <button type="submit">Save snippet</button>
+      </form>
+
+      <div class="list">
+        <% if (snippets.length === 0) { %>
+          <div class="item">No snippets yet.</div>
+        <% } %>
+        <% snippets.forEach(function(s) { %>
+          <div class="item">
+            <div>
+              <strong><%= s.title %></strong><br />
+              <small>ID: <%= s.id %></small>
+            </div>
+            <a href="/preview/<%= s.id %>">Preview</a>
+          </div>
+        <% }) %>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

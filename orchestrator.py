@@ -20,7 +20,7 @@ from tools.register_lab import RegisterLabTool
 from sandbox import DockerSandbox
 from agent import ReActAgent
 from hacker_agent import run_validation
-from llm.client import unload_ollama_model, wait_for_ollama
+from llm.client import unload_ollama_model, wait_for_ollama, _is_ollama
 
 
 logger = logging.getLogger(__name__)
@@ -31,7 +31,7 @@ class Orchestrator:
     def __init__(self):
         self.register_tool = RegisterLabTool()
 
-    def generate_lab(self, spec: dict, user_id: str = "anonymous") -> dict:
+    def generate_lab(self, spec: dict, user_id: str = "anonymous", status_callback=None) -> dict:
         """
         Main entry point. Receives spec from frontend.
         Spins up sandbox, runs agent, validates, registers.
@@ -53,6 +53,7 @@ class Orchestrator:
 
         try:
             # ── 1. Start Sandbox ────────────────────────────────────────
+            if status_callback: status_callback("deploy")
             sandbox.start(lab_id)
 
             # ── 2. Generation + Validation Retry Loop ──────────────────
@@ -72,12 +73,13 @@ class Orchestrator:
                 if attempt > 1:
                     logger.info(f"[Orchestrator] Cleaning workspace for retry attempt {attempt}")
                     self._clean_workspace(sandbox.host_workspace_dir)
-                    unload_ollama_model()
-                    time.sleep(2)
-                    wait_for_ollama(max_wait=30)
+                    if _is_ollama():
+                        unload_ollama_model()
+                        time.sleep(2)
+                        wait_for_ollama(max_wait=30)
 
                 # ── Run ReAct Agent (Phase 1-3) ────────────────────────
-                agent = ReActAgent(spec=spec, sandbox=sandbox, workspace=workspace_path)
+                agent = ReActAgent(spec=spec, sandbox=sandbox, workspace=workspace_path, status_callback=status_callback)
                 result = agent.run()
 
                 if result.get("status") != "success":
@@ -97,16 +99,19 @@ class Orchestrator:
                 if VALIDATOR_ENABLED:
                     logger.info(
                         "[Orchestrator] 🧹 Agent phase complete. "
-                        "Dumping agent VRAM context before validation..."
+                        "Preparing for validation..."
                     )
-                    unload_ollama_model()
-                    time.sleep(2)
-                    wait_for_ollama(max_wait=30)
+                    if _is_ollama():
+                        logger.info("[Orchestrator] Dumping agent VRAM context before validation...")
+                        unload_ollama_model()
+                        time.sleep(2)
+                        wait_for_ollama(max_wait=30)
 
                     logger.info(
                         f"[Orchestrator] 🔍 Phase 4: Lightweight validation "
                         f"starting for lab {lab_id} (attempt {attempt})"
                     )
+                    if status_callback: status_callback("validation")
                     validation = run_validation(
                         spec=spec,
                         workspace_dir=str(sandbox.host_workspace_dir),
@@ -180,6 +185,7 @@ class Orchestrator:
                 }
 
             # ── 4. Create metadata ──────────────────────────────────────────
+            if status_callback: status_callback("registering")
             meta_dir = sandbox.host_workspace_dir / "meta"
             meta_dir.mkdir(parents=True, exist_ok=True)
 
