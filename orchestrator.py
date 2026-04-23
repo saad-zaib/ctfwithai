@@ -19,7 +19,7 @@ from config import MAX_RETRIES, WORKSPACE_DIR, VALIDATOR_ENABLED, MAX_GENERATION
 from tools.register_lab import RegisterLabTool
 from sandbox import DockerSandbox
 from agent import ReActAgent
-from hacker_agent import run_validation
+from hacker_agent import run_validation, _classify_validation_strategy
 from llm.client import unload_ollama_model, wait_for_ollama, _is_ollama
 
 
@@ -111,6 +111,10 @@ class Orchestrator:
                         f"[Orchestrator] 🔍 Phase 4: Lightweight validation "
                         f"starting for lab {lab_id} (attempt {attempt})"
                     )
+                    # Log the validation strategy
+                    from hacker_agent import _classify_validation_strategy
+                    v_strategy = _classify_validation_strategy(spec)
+                    logger.info(f"[Orchestrator] Validation strategy: {v_strategy.upper()}")
                     if status_callback: status_callback("validation")
                     validation = run_validation(
                         spec=spec,

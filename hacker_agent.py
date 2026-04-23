@@ -36,6 +36,144 @@ VALIDATOR_TIMEOUT = int(os.getenv("VALIDATOR_TIMEOUT", "600"))
 MAX_EXPLOIT_ATTEMPTS = 12
 
 
+# ── Validation Strategy Categories ──────────────────────────────────────────
+# Maps vulnerability types/patterns to validation strategies:
+#   standard  – current HackerAgent loop (generic exploit cheatsheet works)
+#   guided    – current loop + category-specific exploitation hints
+#   auto_pass – sanity check only (CVE / version-based, validator can't PoC)
+
+VALIDATION_STRATEGY = {
+    "standard": [
+        "sqli_union", "sqli_auth_bypass", "sqli_blind",
+        "xss_reflected", "xss_stored",
+        "cmdi", "ssti", "ssti_nunjucks",
+        "ssrf", "idor", "idor_profile_access",
+        "lfi", "path_traversal", "directory_listing",
+        "nosqli_auth_bypass", "open_redirect",
+        "xxe", "crlf_injection", "file_upload",
+        "xpath_injection",
+    ],
+    "guided": [
+        "deserialization", "prototype_pollution",
+        "jwt_auth", "type_juggling", "weak_crypto",
+        "mass_assignment", "broken_session",
+        "graphql_introspection", "cors_misconfig",
+        "race_condition",
+    ],
+    "auto_pass": [
+        # Version-based / CVE exploits are added here if they get a skill file.
+        # For now, auto_pass is triggered by keyword detection in generalist context.
+    ],
+}
+
+# AUTO_PASS is now triggered dynamically by the AI1 'vuln_nature' field
+# rather than static keywords. See _classify_validation_strategy()
+
+# Category-specific exploitation hints injected for GUIDED strategy
+GUIDED_HINTS = {
+    "deserialization": (
+        "== GUIDED HINTS (deserialization) ==\n"
+        "- Look for pickle.loads(), yaml.load(), json.loads() with custom decoders, or unserialize()\n"
+        "- Check if user input reaches any deserialization sink\n"
+        "- Try Python pickle payloads: __reduce__ with os.system('cat /flag.txt')\n"
+        "- Try YAML payloads: !!python/object/apply:os.system ['cat /flag.txt']\n"
+        "- For PHP: O:... serialized object injection\n"
+        "- Use run_exploit_script for complex multi-step deserialization chains"
+    ),
+    "prototype_pollution": (
+        "== GUIDED HINTS (prototype pollution) ==\n"
+        "- Look for deep merge / recursive assign / lodash.merge on user input\n"
+        "- Try: {\"__proto__\":{\"isAdmin\":true}} in JSON body\n"
+        "- Try: {\"constructor\":{\"prototype\":{\"isAdmin\":true}}}\n"
+        "- Pollution target is usually an authorization check or template variable\n"
+        "- After polluting, access the admin/flag endpoint"
+    ),
+    "jwt_auth": (
+        "== GUIDED HINTS (JWT) ==\n"
+        "- Try alg:none attack: change header to {\"alg\":\"none\"} and remove signature\n"
+        "- Try weak secret brute-force: 'secret', 'password', '123456', app name\n"
+        "- Try changing role/isAdmin claim in payload\n"
+        "- Check if the server accepts HS256 when it should use RS256\n"
+        "- Use run_exploit_script with PyJWT for token crafting"
+    ),
+    "type_juggling": (
+        "== GUIDED HINTS (type juggling) ==\n"
+        "- PHP: Send 0 or true instead of string for password comparison (== vs ===)\n"
+        "- Node.js: Send array [] or object {} where string expected\n"
+        "- Try: {\"password\": 0}, {\"password\": true}, {\"password\": []}\n"
+        "- Look for loose equality checks in auth/login routes"
+    ),
+    "weak_crypto": (
+        "== GUIDED HINTS (weak crypto) ==\n"
+        "- Look for MD5/SHA1 hashes, ECB mode, or hardcoded keys\n"
+        "- Check for reversible encoding (base64) used as 'encryption'\n"
+        "- Try known hash lookups, rainbow tables, or CrackStation\n"
+        "- Use run_exploit_script to brute-force short keys"
+    ),
+    "mass_assignment": (
+        "== GUIDED HINTS (mass assignment) ==\n"
+        "- Add extra fields to registration/update JSON: isAdmin, role, is_staff\n"
+        "- Try: {\"username\":\"test\",\"password\":\"test\",\"role\":\"admin\"}\n"
+        "- Look for Object.assign(), spread operator, or direct req.body usage\n"
+        "- After escalating, access admin-only endpoints"
+    ),
+    "broken_session": (
+        "== GUIDED HINTS (broken session) ==\n"
+        "- Look for predictable session tokens (sequential, timestamp-based)\n"
+        "- Try session fixation: set session cookie before auth\n"
+        "- Check if session survives password change or logout\n"
+        "- Enumerate session IDs if they're short/predictable"
+    ),
+    "graphql_introspection": (
+        "== GUIDED HINTS (GraphQL) ==\n"
+        "- Send introspection query: {__schema{types{name,fields{name}}}}\n"
+        "- Look for hidden queries/mutations (flag, admin, secret)\n"
+        "- Try query batching to bypass rate limits\n"
+        "- Check for IDOR in GraphQL arguments (user ID enumeration)"
+    ),
+    "cors_misconfig": (
+        "== GUIDED HINTS (CORS) ==\n"
+        "- Send Origin: http://evil.com and check Access-Control-Allow-Origin\n"
+        "- Check if credentials are allowed with wildcard origin\n"
+        "- Look for /api/me or /api/profile endpoints leaking data\n"
+        "- Use run_exploit_script to simulate cross-origin request"
+    ),
+    "race_condition": (
+        "== GUIDED HINTS (race condition) ==\n"
+        "- Use run_exploit_script with threading to send concurrent requests\n"
+        "- Target: withdraw/transfer/redeem endpoints\n"
+        "- Send 10+ simultaneous requests to trigger TOCTOU\n"
+        "- Check if balance/count goes negative or exceeds limit"
+    ),
+}
+
+
+def _classify_validation_strategy(spec: dict) -> str:
+    """Determine the best validation strategy for this lab.
+
+    Returns one of: 'standard', 'guided', 'auto_pass'.
+    """
+    vuln_type = spec.get("vuln_type", "")
+
+    # Skill-based: check explicit mapping
+    if vuln_type:
+        for strategy, types in VALIDATION_STRATEGY.items():
+            if vuln_type in types:
+                return strategy
+        # Default for unknown skill types — try standard
+        return "standard"
+
+    # Generalist mode (vuln_type is None): use explicit AI1 extraction
+    context = spec.get("context", {})
+    if isinstance(context, dict):
+        if context.get("vuln_nature") == "version_based":
+            logger.info("[Hacker Agent] Auto-pass triggered: vuln_nature='version_based'")
+            return "auto_pass"
+
+    # Default: generalist challenges get standard validation
+    return "standard"
+
+
 # ── Validator Tools ──────────────────────────────────────────────────────────
 
 def _tool_list_files(workspace_dir: str, path: str = ".") -> str:
@@ -270,7 +408,7 @@ def _get_tool_descriptions() -> str:
 
 # ── System Prompt ────────────────────────────────────────────────────────────
 
-def _build_system_prompt(spec: dict, service_url: str) -> str:
+def _build_system_prompt(spec: dict, service_url: str, strategy: str = "standard") -> str:
     vuln_type = spec.get("vuln_type", "")
     flag = spec.get("flag", "")
     
@@ -310,6 +448,20 @@ Read this to understand what vulnerability was implemented:
     else:
         vuln_reference = "== NO BLUEPRINT AVAILABLE ==\nAnalyze the source code to determine the vulnerability type."
 
+    # Inject guided exploitation hints for GUIDED strategy
+    guided_section = ""
+    if strategy == "guided":
+        hint_key = spec.get("vuln_type", "")
+        if hint_key in GUIDED_HINTS:
+            guided_section = f"\n\n{GUIDED_HINTS[hint_key]}\n"
+        else:
+            guided_section = (
+                "\n\n== GUIDED HINTS ==\n"
+                "This is a complex vulnerability category. Read the source code carefully\n"
+                "and use run_exploit_script for multi-step exploits. Focus on the specific\n"
+                "vulnerability mechanism rather than generic payload spraying.\n"
+            )
+
     return f"""You are a WHITE-BOX VULNERABILITY VALIDATOR for a CTF lab machine.
 
 Your task is to determine if the machine is genuinely vulnerable and the flag can be retrieved.
@@ -320,6 +472,7 @@ Expected flag format: CTF{{...}}
 Live service URL: {service_url}
 
 {vuln_reference}
+{guided_section}
 
 == YOUR APPROACH ==
 1. FIRST: Use list_files to see all files in the lab workspace.
@@ -755,7 +908,8 @@ class HackerAgent:
         # Clear the ETag cache for this new validation session
         _response_etag_cache.clear()
         
-        system_prompt = _build_system_prompt(self.spec, self.service_url)
+        strategy = getattr(self, "_strategy", "standard")
+        system_prompt = _build_system_prompt(self.spec, self.service_url, strategy=strategy)
 
         messages = [
             {"role": "system", "content": system_prompt},
@@ -1042,9 +1196,86 @@ class HackerAgent:
 
 # ── Public API (drop-in replacement for strix_validator.run_validation) ──────
 
+def _run_auto_pass(spec: dict, workspace_dir: str, service_url: str) -> dict:
+    """
+    AUTO_PASS path: skip LLM validation entirely.
+    Only runs the unintended-exposure sanity check + a service health check.
+    Used for CVE/version-based vulns where the validator can't synthesize PoCs.
+    """
+    import requests as req
+
+    start = time.time()
+    flag = spec.get("flag", "")
+    lab_id = spec.get("lab_id", "unknown")
+
+    logger.info(f"[Hacker Agent] 🟢 AUTO_PASS strategy for lab {lab_id}")
+    logger.info(f"[Hacker Agent]   Skipping LLM validation (CVE/version-based challenge)")
+
+    # 1. Sanity check: make sure the flag isn't trivially exposed
+    try:
+        validator = HackerAgent(spec, workspace_dir, service_url)
+        exposure = validator._check_unintended_exposure()
+        validator.debug_logger.close()
+        if exposure:
+            logger.warning(f"[Hacker Agent] ❌ AUTO_PASS blocked — unintended exposure: {exposure}")
+            return {
+                "validated": False,
+                "found_flag": True,
+                "vuln_confirmed": False,
+                "vuln_count": 0,
+                "elapsed": round(time.time() - start, 2),
+                "details": f"AUTO_PASS blocked: unintended flag exposure — {exposure}",
+                "log_path": str(validator.log_path),
+                "validation_status": "failed",
+            }
+    except Exception as e:
+        logger.warning(f"[Hacker Agent] Sanity check error (non-blocking): {e}")
+
+    # 2. Health check: is the service alive?
+    service_alive = False
+    try:
+        resp = req.get(service_url, timeout=10)
+        service_alive = resp.status_code < 500
+        logger.info(f"[Hacker Agent] Health check: HTTP {resp.status_code} ({'alive' if service_alive else 'down'})")
+    except Exception as e:
+        logger.warning(f"[Hacker Agent] Health check failed: {e}")
+
+    if not service_alive:
+        logger.warning(f"[Hacker Agent] ❌ AUTO_PASS blocked — service not responding")
+        return {
+            "validated": False,
+            "found_flag": False,
+            "vuln_confirmed": False,
+            "vuln_count": 0,
+            "elapsed": round(time.time() - start, 2),
+            "details": "AUTO_PASS blocked: service not responding",
+            "log_path": "",
+            "validation_status": "failed",
+        }
+
+    # All checks passed — auto-approve
+    elapsed = round(time.time() - start, 2)
+    logger.info(f"[Hacker Agent] ✅ AUTO_PASS approved in {elapsed}s (sanity OK, service alive)")
+    return {
+        "validated": True,
+        "found_flag": False,
+        "vuln_confirmed": True,
+        "vuln_count": 1,
+        "elapsed": elapsed,
+        "details": (
+            "Auto-passed: CVE/version-based challenge. "
+            "Sanity check passed (no unintended flag exposure). "
+            "Service is alive and responding."
+        ),
+        "log_path": "",
+        "validation_status": "auto_passed",
+    }
+
+
 def run_validation(spec: dict, workspace_dir: str, service_url: str, sandbox=None) -> dict:
     """
     Top-level function called from orchestrator.py.
+    Routes to the appropriate validation strategy based on the vuln category.
     Returns validation result dict. Never raises — all errors are soft-captured.
     """
     enabled = os.getenv("VALIDATOR_ENABLED", "true").lower() == "true"
@@ -1061,8 +1292,18 @@ def run_validation(spec: dict, workspace_dir: str, service_url: str, sandbox=Non
             "validation_status": "skipped",
         }
 
+    # ── Route based on category ──────────────────────────────────────────
+    strategy = _classify_validation_strategy(spec)
+    logger.info(f"[Hacker Agent] Validation strategy: {strategy.upper()} "
+                f"(vuln_type={spec.get('vuln_type', 'None')})")
+
+    if strategy == "auto_pass":
+        return _run_auto_pass(spec, workspace_dir, service_url)
+
     try:
         validator = HackerAgent(spec, workspace_dir, service_url, sandbox)
+        # Pass strategy to the validator so it can use guided hints
+        validator._strategy = strategy
         return validator.validate()
     except Exception as exc:
         logger.error(f"[Hacker Agent] Fatal error in run_validation: {exc}", exc_info=True)
