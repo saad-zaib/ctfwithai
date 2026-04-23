@@ -166,6 +166,9 @@ class DockerSandbox:
         result = self.execute_bash(setup_cmd, timeout=180)
         if result.startswith("Error:"):
             logger.warning(f"Setup may have failed: {result[:200]}")
+        else:
+            logger.info(f"💾 Saving sandbox image as {SANDBOX_IMAGE} for lightning-fast future runs...")
+            subprocess.run(["docker", "commit", self.container_name, SANDBOX_IMAGE], capture_output=True)
 
     def execute_bash(self, command: str, timeout: int = 120) -> str:
         """Run a bash command inside the sandbox container."""

@@ -53,7 +53,7 @@ class Orchestrator:
 
         try:
             # ── 1. Start Sandbox ────────────────────────────────────────
-            if status_callback: status_callback("deploy")
+            if status_callback: status_callback("starting")
             sandbox.start(lab_id)
 
             # ── 2. Generation + Validation Retry Loop ──────────────────
