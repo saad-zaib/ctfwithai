@@ -1,0 +1,8 @@
+services:
+  web:
+    build: .
+    container_name: flight-inbox-gateway
+    ports:
+      - "3000:3000"
+    environment:
+      - FLAG=CTF{DESERIAL_9FF4E7B4}

@@ -947,6 +947,7 @@ class HackerAgent:
                     max_tokens=4096,
                     conversation=messages,
                     model_override=VALIDATOR_MODEL or None,
+                    agent_label="validation_ai",
                 )
             except Exception as e:
                 logger.error(f"[Hacker Agent] LLM call failed: {e}")
@@ -1164,6 +1165,7 @@ class HackerAgent:
                 max_tokens=1024,
                 conversation=messages,
                 model_override=VALIDATOR_MODEL or None,
+                agent_label="validation_ai",
             )
             # Strip think tags if any
             import re as _re

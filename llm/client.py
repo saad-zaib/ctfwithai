@@ -14,9 +14,13 @@ import logging
 import re
 import sys
 import time
+from collections.abc import Mapping
 from typing import Optional
 import os
 import httpx
+from pathlib import Path
+from datetime import datetime, timezone
+import threading
 
 from config import (
     LLM_MODEL,
@@ -25,6 +29,7 @@ from config import (
     LLM_TIMEOUT,
     LLM_TEMPERATURE,
     LLM_MAX_TOKENS,
+    WORKSPACE_DIR,
     AWS_ACCESS_KEY_ID,
     AWS_SECRET_ACCESS_KEY,
     AWS_REGION_NAME,
@@ -63,9 +68,120 @@ class RequestStats:
 
 _stats = RequestStats()
 
+# Per-response usage events for Builder/Validation AI tracking.
+_usage_events: list[dict] = []
+_usage_lock = threading.Lock()
+_usage_sequence = 0
+_usage_report_path = Path(
+    os.getenv(
+        "TOKEN_USAGE_REPORT_PATH",
+        str(Path(WORKSPACE_DIR) / "token_usage_report.txt"),
+    )
+)
+
+
+def _ensure_usage_report_header() -> None:
+    _usage_report_path.parent.mkdir(parents=True, exist_ok=True)
+    if _usage_report_path.exists():
+        return
+    _usage_report_path.write_text(
+        "Token Usage Report (Builder AI + Validation AI)\n"
+        f"Generated (UTC): {datetime.now(timezone.utc).isoformat()}\n"
+        "Columns: response_id | timestamp_utc | agent | model | input_tokens | output_tokens | total_tokens\n\n",
+        encoding="utf-8",
+    )
+
+
+def _record_usage_event(
+    *,
+    agent_label: str,
+    model_name: str,
+    input_tokens: int,
+    output_tokens: int,
+) -> None:
+    global _usage_sequence
+    total_tokens = input_tokens + output_tokens
+    _stats.record(input_tokens=input_tokens, output_tokens=output_tokens)
+
+    with _usage_lock:
+        _usage_sequence += 1
+        event = {
+            "response_id": _usage_sequence,
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "agent": agent_label or "unknown",
+            "model": model_name or LLM_MODEL,
+            "input_tokens": int(input_tokens),
+            "output_tokens": int(output_tokens),
+            "total_tokens": int(total_tokens),
+        }
+        _usage_events.append(event)
+        _ensure_usage_report_header()
+        with _usage_report_path.open("a", encoding="utf-8") as f:
+            f.write(
+                f"{event['response_id']} | {event['timestamp_utc']} | "
+                f"{event['agent']} | {event['model']} | "
+                f"{event['input_tokens']} | {event['output_tokens']} | {event['total_tokens']}\n"
+            )
+
 
 def get_stats() -> dict:
     return _stats.summary()
+
+
+def get_usage_events() -> list[dict]:
+    with _usage_lock:
+        return list(_usage_events)
+
+
+def _extract_usage_tokens(resp) -> tuple[int, int]:
+    """
+    Normalize token usage across provider/SDK response variants.
+
+    Supports both legacy keys (prompt_tokens/completion_tokens) and newer
+    keys (input_tokens/output_tokens), whether usage is an object or dict.
+    """
+    usage = getattr(resp, "usage", None)
+    if not usage:
+        return 0, 0
+
+    if isinstance(usage, Mapping):
+        usage_dict = dict(usage)
+    elif hasattr(usage, "model_dump"):
+        usage_dict = usage.model_dump() or {}
+    elif hasattr(usage, "dict"):
+        usage_dict = usage.dict() or {}
+    else:
+        usage_dict = {}
+
+    def _read_int(*keys: str) -> int:
+        for k in keys:
+            if k in usage_dict and usage_dict[k] is not None:
+                try:
+                    return int(usage_dict[k])
+                except Exception:
+                    pass
+            v = getattr(usage, k, None)
+            if v is not None:
+                try:
+                    return int(v)
+                except Exception:
+                    pass
+        return 0
+
+    input_tokens = _read_int("prompt_tokens", "input_tokens")
+    output_tokens = _read_int("completion_tokens", "output_tokens")
+
+    # Fallback from total_tokens if one side is missing.
+    total_tokens = _read_int("total_tokens")
+    if total_tokens > 0 and (input_tokens == 0 or output_tokens == 0):
+        known = input_tokens + output_tokens
+        remaining = max(total_tokens - known, 0)
+        if input_tokens == 0 and output_tokens > 0:
+            input_tokens = remaining
+        elif output_tokens == 0 and input_tokens > 0:
+            output_tokens = remaining
+
+    return input_tokens, output_tokens
 
 
 # ── Provider Detection ────────────────────────────────────────────────────────
@@ -251,6 +367,8 @@ def _call_ollama(
     messages: list,
     temperature: float,
     max_tokens: int,
+    agent_label: str = "unknown",
+    model_name: str = "",
 ) -> str:
     """
     Call Ollama's /api/chat with streaming enabled.
@@ -335,7 +453,12 @@ def _call_ollama(
                         )
                         print(f"{'─'*70}\n", flush=True)
 
-    _stats.record(input_tokens=in_tokens, output_tokens=out_tokens)
+    _record_usage_event(
+        agent_label=agent_label,
+        model_name=model_name or LLM_MODEL,
+        input_tokens=in_tokens,
+        output_tokens=out_tokens,
+    )
     text = "".join(full_text).strip()
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
     return text
@@ -349,6 +472,7 @@ def _call_bedrock(
     temperature: float,
     max_tokens: int,
     model: str = "",
+    agent_label: str = "unknown",
 ) -> str:
     """Call AWS Bedrock via LiteLLM (handles boto3 internally)."""
     from litellm import completion
@@ -373,14 +497,26 @@ def _call_bedrock(
     resp = completion(**kwargs)
 
     # Track usage
-    usage = getattr(resp, "usage", None)
-    if usage:
-        in_tok = getattr(usage, "prompt_tokens", 0) or 0
-        out_tok = getattr(usage, "completion_tokens", 0) or 0
-        _stats.record(input_tokens=in_tok, output_tokens=out_tok)
+    in_tok, out_tok = _extract_usage_tokens(resp)
+    if in_tok or out_tok:
+        _record_usage_event(
+            agent_label=agent_label,
+            model_name=use_model,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+        )
         logger.info(f"✅ Bedrock done — in: {in_tok} tok | out: {out_tok} tok")
     else:
-        _stats.record()
+        _record_usage_event(
+            agent_label=agent_label,
+            model_name=use_model,
+            input_tokens=0,
+            output_tokens=0,
+        )
+        logger.warning(
+            "Bedrock response did not include token usage; recorded zeros "
+            f"(agent={agent_label}, model={use_model})"
+        )
 
     text = resp.choices[0].message.content.strip()
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
@@ -395,6 +531,7 @@ def _call_azure(
     temperature: float,
     max_tokens: int,
     model: str = "",
+    agent_label: str = "unknown",
 ) -> str:
     """Call Azure Foundry via LiteLLM."""
     import litellm
@@ -419,14 +556,26 @@ def _call_azure(
     resp = completion(**kwargs)
 
     # Track usage
-    usage = getattr(resp, "usage", None)
-    if usage:
-        in_tok = getattr(usage, "prompt_tokens", 0) or 0
-        out_tok = getattr(usage, "completion_tokens", 0) or 0
-        _stats.record(input_tokens=in_tok, output_tokens=out_tok)
+    in_tok, out_tok = _extract_usage_tokens(resp)
+    if in_tok or out_tok:
+        _record_usage_event(
+            agent_label=agent_label,
+            model_name=use_model,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+        )
         logger.info(f"✅ Azure done — in: {in_tok} tok | out: {out_tok} tok")
     else:
-        _stats.record()
+        _record_usage_event(
+            agent_label=agent_label,
+            model_name=use_model,
+            input_tokens=0,
+            output_tokens=0,
+        )
+        logger.warning(
+            "Azure response did not include token usage; recorded zeros "
+            f"(agent={agent_label}, model={use_model})"
+        )
 
     text = resp.choices[0].message.content.strip()
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
@@ -440,6 +589,7 @@ def _call_cloud(
     messages: list,
     temperature: float,
     max_tokens: int,
+    agent_label: str = "unknown",
 ) -> str:
     """Call cloud providers via LiteLLM."""
     from litellm import completion
@@ -458,14 +608,25 @@ def _call_cloud(
     resp = completion(**kwargs)
 
     # Track usage
-    usage = getattr(resp, "usage", None)
-    if usage:
-        _stats.record(
-            input_tokens=getattr(usage, "prompt_tokens", 0) or 0,
-            output_tokens=getattr(usage, "completion_tokens", 0) or 0,
+    in_tok, out_tok = _extract_usage_tokens(resp)
+    if in_tok or out_tok:
+        _record_usage_event(
+            agent_label=agent_label,
+            model_name=LLM_MODEL,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
         )
     else:
-        _stats.record()
+        _record_usage_event(
+            agent_label=agent_label,
+            model_name=LLM_MODEL,
+            input_tokens=0,
+            output_tokens=0,
+        )
+        logger.warning(
+            "Cloud response did not include token usage; recorded zeros "
+            f"(agent={agent_label}, model={LLM_MODEL})"
+        )
 
     text = resp.choices[0].message.content.strip()
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
@@ -483,6 +644,7 @@ def call_llm(
     json_mode: bool = False,
     conversation: Optional[list] = None,
     model_override: Optional[str] = None,
+    agent_label: str = "unknown",
 ) -> str:
     """
     Call the LLM. Routes to Ollama, Bedrock, or cloud (LiteLLM).
@@ -520,16 +682,16 @@ def call_llm(
     # Pick the right backend based on the effective model
     if _is_ollama(effective_model):
         backend_fn = _call_ollama
-        call_args = (messages, temperature, max_tokens)
+        call_args = (messages, temperature, max_tokens, agent_label, effective_model)
     elif _is_bedrock(effective_model):
         backend_fn = _call_bedrock
-        call_args = (messages, temperature, max_tokens, effective_model)
+        call_args = (messages, temperature, max_tokens, effective_model, agent_label)
     elif _is_azure(effective_model):
         backend_fn = _call_azure
-        call_args = (messages, temperature, max_tokens, effective_model)
+        call_args = (messages, temperature, max_tokens, effective_model, agent_label)
     else:
         backend_fn = _call_cloud
-        call_args = (messages, temperature, max_tokens)
+        call_args = (messages, temperature, max_tokens, agent_label)
 
     # Retry with exponential backoff
     max_retries = 3
@@ -567,6 +729,7 @@ async def call_llm_async(
     temperature: float = LLM_TEMPERATURE,
     max_tokens: int = LLM_MAX_TOKENS,
     json_mode: bool = False,
+    agent_label: str = "unknown",
 ) -> str:
     """Async version of call_llm."""
     import asyncio
@@ -586,19 +749,19 @@ async def call_llm_async(
         # Run synchronous Ollama call in a thread pool
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(
-            None, _call_ollama, messages, temperature, max_tokens,
+            None, _call_ollama, messages, temperature, max_tokens, agent_label, LLM_MODEL,
         )
     elif _is_bedrock():
         # Run synchronous Bedrock call in a thread pool
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(
-            None, _call_bedrock, messages, temperature, max_tokens, LLM_MODEL,
+            None, _call_bedrock, messages, temperature, max_tokens, LLM_MODEL, agent_label,
         )
     elif _is_azure():
         # Run synchronous Azure call in a thread pool
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(
-            None, _call_azure, messages, temperature, max_tokens, LLM_MODEL,
+            None, _call_azure, messages, temperature, max_tokens, LLM_MODEL, agent_label,
         )
     else:
         from litellm import acompletion
@@ -619,14 +782,25 @@ async def call_llm_async(
         for attempt in range(max_retries + 1):
             try:
                 resp = await acompletion(**kwargs)
-                usage = getattr(resp, "usage", None)
-                if usage:
-                    _stats.record(
-                        input_tokens=getattr(usage, "prompt_tokens", 0) or 0,
-                        output_tokens=getattr(usage, "completion_tokens", 0) or 0,
+                in_tok, out_tok = _extract_usage_tokens(resp)
+                if in_tok or out_tok:
+                    _record_usage_event(
+                        agent_label=agent_label,
+                        model_name=LLM_MODEL,
+                        input_tokens=in_tok,
+                        output_tokens=out_tok,
                     )
                 else:
-                    _stats.record()
+                    _record_usage_event(
+                        agent_label=agent_label,
+                        model_name=LLM_MODEL,
+                        input_tokens=0,
+                        output_tokens=0,
+                    )
+                    logger.warning(
+                        "Async cloud response did not include token usage; "
+                        f"recorded zeros (agent={agent_label}, model={LLM_MODEL})"
+                    )
                 text = resp.choices[0].message.content.strip()
                 text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
                 return text
@@ -647,6 +821,7 @@ def call_llm_for_json(
     system_prompt: str,
     user_prompt: str,
     temperature: float = 0.1,
+    agent_label: str = "unknown",
 ) -> dict:
     """
     Call LLM and parse the response as JSON.
@@ -655,6 +830,7 @@ def call_llm_for_json(
     raw = call_llm(
         system_prompt, user_prompt,
         json_mode=True, temperature=temperature,
+        agent_label=agent_label,
     )
 
     def _clean_and_parse(text: str) -> dict:
@@ -684,5 +860,6 @@ def call_llm_for_json(
         raw2 = call_llm(
             system_prompt, correction,
             json_mode=True, temperature=0.0,
+            agent_label=agent_label,
         )
         return _clean_and_parse(raw2)

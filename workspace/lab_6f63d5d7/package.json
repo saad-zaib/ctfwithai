@@ -1,0 +1,14 @@
+{
+  "name": "flight-inbox-gateway",
+  "version": "1.0.0",
+  "description": "Mock React Flight deserialization gateway lab",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "4.18.2",
+    "react": "19.0.0",
+    "react-dom": "19.0.0"
+  }
+}

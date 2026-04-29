@@ -553,6 +553,7 @@ class ReActAgent:
                     temperature=0.3,
                     max_tokens=LLM_MAX_TOKENS,
                     conversation=messages,
+                    agent_label="builder_ai",
                 )
                 logger.debug(f"[LLM OUTPUT] Iteration {iteration}:\n{response}")
             except Exception as e:
