@@ -19,8 +19,8 @@ from config import MAX_RETRIES, WORKSPACE_DIR, VALIDATOR_ENABLED, MAX_GENERATION
 from tools.register_lab import RegisterLabTool
 from sandbox import DockerSandbox
 from agent import ReActAgent
-from lightweight_validator import run_validation
-from llm.client import unload_ollama_model, wait_for_ollama
+from hacker_agent import run_validation, _classify_validation_strategy
+from llm.client import unload_ollama_model, wait_for_ollama, _is_ollama, get_usage_events
 
 
 logger = logging.getLogger(__name__)
@@ -31,7 +31,7 @@ class Orchestrator:
     def __init__(self):
         self.register_tool = RegisterLabTool()
 
-    def generate_lab(self, spec: dict, user_id: str = "anonymous") -> dict:
+    def generate_lab(self, spec: dict, user_id: str = "anonymous", status_callback=None) -> dict:
         """
         Main entry point. Receives spec from frontend.
         Spins up sandbox, runs agent, validates, registers.
@@ -50,9 +50,11 @@ class Orchestrator:
 
         start_time = time.time()
         sandbox = DockerSandbox()
+        usage_start_idx = len(get_usage_events())
 
         try:
             # ── 1. Start Sandbox ────────────────────────────────────────
+            if status_callback: status_callback("starting")
             sandbox.start(lab_id)
 
             # ── 2. Generation + Validation Retry Loop ──────────────────
@@ -72,12 +74,13 @@ class Orchestrator:
                 if attempt > 1:
                     logger.info(f"[Orchestrator] Cleaning workspace for retry attempt {attempt}")
                     self._clean_workspace(sandbox.host_workspace_dir)
-                    unload_ollama_model()
-                    time.sleep(2)
-                    wait_for_ollama(max_wait=30)
+                    if _is_ollama():
+                        unload_ollama_model()
+                        time.sleep(2)
+                        wait_for_ollama(max_wait=30)
 
                 # ── Run ReAct Agent (Phase 1-3) ────────────────────────
-                agent = ReActAgent(spec=spec, sandbox=sandbox, workspace=workspace_path)
+                agent = ReActAgent(spec=spec, sandbox=sandbox, workspace=workspace_path, status_callback=status_callback)
                 result = agent.run()
 
                 if result.get("status") != "success":
@@ -97,16 +100,23 @@ class Orchestrator:
                 if VALIDATOR_ENABLED:
                     logger.info(
                         "[Orchestrator] 🧹 Agent phase complete. "
-                        "Dumping agent VRAM context before validation..."
+                        "Preparing for validation..."
                     )
-                    unload_ollama_model()
-                    time.sleep(2)
-                    wait_for_ollama(max_wait=30)
+                    if _is_ollama():
+                        logger.info("[Orchestrator] Dumping agent VRAM context before validation...")
+                        unload_ollama_model()
+                        time.sleep(2)
+                        wait_for_ollama(max_wait=30)
 
                     logger.info(
                         f"[Orchestrator] 🔍 Phase 4: Lightweight validation "
                         f"starting for lab {lab_id} (attempt {attempt})"
                     )
+                    # Log the validation strategy
+                    from hacker_agent import _classify_validation_strategy
+                    v_strategy = _classify_validation_strategy(spec)
+                    logger.info(f"[Orchestrator] Validation strategy: {v_strategy.upper()}")
+                    if status_callback: status_callback("validation")
                     validation = run_validation(
                         spec=spec,
                         workspace_dir=str(sandbox.host_workspace_dir),
@@ -177,9 +187,11 @@ class Orchestrator:
                     ),
                     "iterations": result.get("iterations", 0),
                     "phase": result.get("phase", "unknown"),
+                    "token_usage": self._build_token_usage_report(usage_start_idx),
                 }
 
             # ── 4. Create metadata ──────────────────────────────────────────
+            if status_callback: status_callback("registering")
             meta_dir = sandbox.host_workspace_dir / "meta"
             meta_dir.mkdir(parents=True, exist_ok=True)
 
@@ -240,6 +252,7 @@ class Orchestrator:
                     f"Time: {par_time}s | Iterations: {result.get('iterations', '?')} | "
                     f"Validation: {validation.get('validation_status', 'skipped')}"
                 ),
+                "token_usage": self._build_token_usage_report(usage_start_idx),
             }
 
         except Exception as e:
@@ -249,6 +262,7 @@ class Orchestrator:
                 "lab_id": lab_id,
                 "error_history": [str(e)],
                 "message": f"Lab generation failed: {e}",
+                "token_usage": self._build_token_usage_report(usage_start_idx),
             }
 
         finally:
@@ -256,6 +270,38 @@ class Orchestrator:
             # local Docker sandbox on the engine server immediately to save resources.
             logger.info(f"[Orchestrator] Cleaning up docker sandbox for {lab_id}")
             sandbox.cleanup()
+
+    @staticmethod
+    def _build_token_usage_report(start_idx: int) -> dict:
+        events = get_usage_events()[start_idx:]
+
+        per_agent = {
+            "builder_ai": {"responses": 0, "input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
+            "validation_ai": {"responses": 0, "input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
+            "unknown": {"responses": 0, "input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
+        }
+
+        for e in events:
+            agent = e.get("agent", "unknown")
+            if agent not in per_agent:
+                per_agent[agent] = {"responses": 0, "input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+            per_agent[agent]["responses"] += 1
+            per_agent[agent]["input_tokens"] += int(e.get("input_tokens", 0) or 0)
+            per_agent[agent]["output_tokens"] += int(e.get("output_tokens", 0) or 0)
+            per_agent[agent]["total_tokens"] += int(e.get("total_tokens", 0) or 0)
+
+        totals = {"responses": 0, "input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+        for stats in per_agent.values():
+            totals["responses"] += stats["responses"]
+            totals["input_tokens"] += stats["input_tokens"]
+            totals["output_tokens"] += stats["output_tokens"]
+            totals["total_tokens"] += stats["total_tokens"]
+
+        return {
+            "per_response": events,
+            "per_agent": per_agent,
+            "totals": totals,
+        }
 
     def _clean_workspace(self, workspace_dir: Path):
         """Wipe generated files for a fresh retry, preserving meta/logs."""

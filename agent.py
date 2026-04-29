@@ -25,7 +25,7 @@ from tools import (
     execute_tool, truncate_output, get_tool_descriptions,
     parse_all_tool_calls, parse_tool_call,
 )
-from config import LLM_MAX_TOKENS, MAX_AGENT_ITERATIONS
+from config import LLM_MAX_TOKENS, MAX_AGENT_ITERATIONS, CONTEXT_HISTORY_WINDOW, CONTEXT_RECENT_FULL, CONTEXT_COMPRESS_THRESHOLD
 from llm.client import call_llm
 from prompts import render_system_prompt
 from skills import load_skill
@@ -41,11 +41,11 @@ logger = logging.getLogger(__name__)
 # ── Configuration ───────────────────────────────────────────────────────────────
 
 MAX_ITERATIONS = MAX_AGENT_ITERATIONS   # 50
-HISTORY_WINDOW = 60
+HISTORY_WINDOW = CONTEXT_HISTORY_WINDOW  # 120 (frontier) / 60 (local)
 HISTORY_PIN    = 3
 WARN_AT_80_PCT = True
 WARN_AT_97_PCT = True
-RECENT_FULL       = 15
+RECENT_FULL       = CONTEXT_RECENT_FULL  # 40 (frontier) / 15 (local)
 MAX_IDENTICAL_ERRORS = 3  # Circuit breaker: abort if same error repeats this many times
 
 # ── Agent Phase Tracking ────────────────────────────────────────────────────────
@@ -153,7 +153,10 @@ class Checkpoint:
         vuln_info = self.spec.get('vuln_type', '')
         if not vuln_info and self.spec.get('context'):
             ctx = self.spec['context']
-            summary = ctx.get('vuln_summary', '') or ctx.get('summary', '') or str(ctx)[:100]
+            if isinstance(ctx, dict):
+                summary = ctx.get('vuln_summary', '') or ctx.get('summary', '') or str(ctx)[:100]
+            else:
+                summary = str(ctx)[:100]
             vuln_info = f"custom: {summary[:80]}"
         lines.append(f"Vuln: {vuln_info or 'unknown'}{lang_info}")
         lines.append(
@@ -184,7 +187,7 @@ class Checkpoint:
 
 def _compress_message(msg: dict) -> dict:
     content = msg.get("content", "")
-    if not isinstance(content, str) or len(content) <= 600:
+    if not isinstance(content, str) or len(content) <= CONTEXT_COMPRESS_THRESHOLD:
         return msg
 
     tool_match = re.search(r"Tool:\s*(\w+)", content)
@@ -305,10 +308,11 @@ class ReActAgent:
     Stops at DEPLOY — no exploit or finalize phases.
     """
 
-    def __init__(self, spec: dict, sandbox: DockerSandbox, workspace: str):
+    def __init__(self, spec: dict, sandbox: DockerSandbox, workspace: str, status_callback=None):
         self.spec       = spec
         self.sandbox    = sandbox
         self.workspace  = workspace
+        self.status_callback = status_callback
         self.lab_id     = spec.get("lab_id", "unknown")
         self.flag       = spec.get("flag", "")
         self.checkpoint = Checkpoint(spec)
@@ -434,6 +438,10 @@ class ReActAgent:
         """Run the multi-phase ReAct loop until DONE or max iterations."""
         messages       = self._initial_messages()
         last_phase     = AgentPhase.RESEARCH
+        
+        if self.status_callback:
+            self.status_callback(AgentPhase.RESEARCH)
+            
         no_tool_count  = 0
         consecutive_writes = 0
         # Circuit breaker: track consecutive identical errors
@@ -508,6 +516,8 @@ class ReActAgent:
                 AgentPhase.BUILD, AgentPhase.AUDIT, AgentPhase.DEPLOY
             ):
                 logger.info(f"[Agent] Phase transition: {last_phase} → {current_phase}")
+                if self.status_callback:
+                    self.status_callback(current_phase)
                 transition_msg = get_phase_transition_message(self.system_prompt, self.checkpoint, current_phase)
                 messages.append(transition_msg)
                 last_phase = current_phase
@@ -543,6 +553,7 @@ class ReActAgent:
                     temperature=0.3,
                     max_tokens=LLM_MAX_TOKENS,
                     conversation=messages,
+                    agent_label="builder_ai",
                 )
                 logger.debug(f"[LLM OUTPUT] Iteration {iteration}:\n{response}")
             except Exception as e:
@@ -816,37 +827,19 @@ class ReActAgent:
                             })
                             logger.warning(f"[Agent] Same file '{target_path}' rewritten {file_count} times")
                     
-                    if consecutive_writes >= 3 and self.checkpoint.phase == AgentPhase.DEPLOY:
-                        # Track how many times the stall warning has fired
+                    if consecutive_writes >= 4 and self.checkpoint.phase == AgentPhase.DEPLOY:
                         _stall_count = getattr(self, '_stall_fire_count', 0) + 1
                         self._stall_fire_count = _stall_count
                         
-                        if _stall_count >= 3:
-                            stall_msg = (
-                                f"[AGENT GUIDANCE]\n This file has been rewritten {consecutive_writes} additional times without "
-                                f"a successful deployment. The same approach has now failed {_stall_count} times. "
-                                f"Continuing on this path is unlikely to produce a different result. "
-                                f"If this lab cannot be built due to an unavailable dependency or environment "
-                                f"constraint, DONE with INFEASIBLE is the appropriate action."
-                            )
-                        elif _stall_count >= 2:
-                            stall_msg = (
-                                f"[AGENT GUIDANCE]\n Files have been rewritten {consecutive_writes} more times without success "
-                                f"(warning {_stall_count}). The current strategy is not converging. "
-                                f"A fundamentally different approach — different base image, different "
-                                f"framework version, or simplified architecture — is worth considering."
-                            )
-                        else:
-                            stall_msg = (
-                                f"[AGENT GUIDANCE]\n {consecutive_writes} file rewrites have occurred without a successful deploy. "
-                                f"Rewriting without new diagnostic information does not change the outcome. "
-                                f"Consider: docker_logs or docker_exec to see what is actually failing, "
-                                f"web_search to verify the correct image tag or package version, "
-                                f"or read_file to confirm what was actually written."
-                            )
+                        stall_msg = (
+                            f"[AGENT GUIDANCE]\n"
+                            f"⚠️ {consecutive_writes} file rewrites without a successful deploy (warning #{_stall_count}). "
+                            f"Diagnose with docker_logs/docker_exec before rewriting. "
+                            f"If the lab is genuinely impossible, call DONE with INFEASIBLE."
+                        )
                         messages.append({"role": "user", "content": stall_msg})
                         logger.warning(f"[Agent] Stall detected (fire #{_stall_count}): {consecutive_writes} consecutive writes in deploy phase")
-                        consecutive_writes = 0  # reset so it fires again if needed
+                        consecutive_writes = 0
                         
                     # Semantic circuit breaker for Dockerfile
                     if not is_error and tool_name == "write_file":

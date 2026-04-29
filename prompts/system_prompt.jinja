@@ -187,7 +187,13 @@ ANTI-FIX RULES — NEVER accidentally secure the vulnerability:
 - No parameterized queries, ORM safe methods, or input sanitization at the injection point
 - No security libraries (bleach, markupsafe, helmet, escape(), htmlspecialchars())
 - No subprocess with list args, no template auto-escaping without |safe
-- No Content-Security-Policy or X-XSS-Protection headers
+- No Content-Security-Policy, X-XSS-Protection, or strict CORS (Access-Control-Allow-Origin) headers
+- No __proto__/constructor/prototype blocking in merge/extend functions (prototype pollution)
+- No Object.keys()/hasOwnProperty() guards in recursive merge functions
+- No URL allowlists, localhost blocking, or IP filtering in SSRF endpoints
+- No pickle/deserialization safety wrappers (RestrictedUnpickler, safe_load, etc.)
+- No CSRF token enforcement on vulnerable state-changing endpoints
+- No strict JWT algorithm verification (must allow 'none' or symmetric confusion if testing JWT)
 
 FLAG PROTECTION:
 - NEVER place flag in: static files, HTML comments, page source, hidden fields, client-side JS,
@@ -205,137 +211,41 @@ MULTI-CONTAINER LABS (SSRF, microservices):
 
 <strategy>
 MANDATORY PLANNING STEP — before writing ANY file:
-After reading the spec and any writeup context, output a plan BEFORE your first write_file call.
-Wrap the plan in <generation_plan> tags so the system can track your progress:
+Output a plan BEFORE your first write_file call, wrapped in <generation_plan> tags:
 
 <generation_plan>
 - App: [what the web app pretends to be — e.g., "package manager dashboard"]
-- Files:
-  - server.js
-  - package.json
-  - Dockerfile
-  - docker-compose.yml
+- Files: [list all files you will create]
 - Vuln: [which file and function contains the vulnerability]
 - Flag: [where the flag is stored and how exploitation reveals it]
 - Exploit: [3-5 step exploitation path from web UI to flag retrieval]
 </generation_plan>
 
-If at any point you realize your plan needs to change (e.g., a dependency isn't available,
-you need additional files, or a different approach is required), output a NEW <generation_plan>
-block with the updated file list. The system will track your revised plan automatically.
-
-If a challenge_design is provided in the writeup context, use it as your plan.
-Only AFTER outputting this plan, start calling write_file.
+If your plan changes mid-generation, output a NEW <generation_plan> block.
+If a challenge_design is provided in the writeup context, use it as your starting plan.
 
 EXECUTION STRATEGY:
-1. You may use web_search at ANY time — to research vulnerabilities, look up documentation,
-   verify package versions, or diagnose build errors. There is no limit on web_search usage.
-2. Write ALL required files: application code, Dockerfile, docker-compose.yml, and any dependencies
-3. BUILD ORDER (CRITICAL): Write files in this order:
-   a. Application source code FIRST (server.js, app.py, etc.)
-   b. Configuration files (package.json, requirements.txt, etc.)
-   c. Dockerfile and docker-compose.yml LAST
-   The container config must reference files that already exist.
-   EXCEPTION: If using FRAMEWORK SCAFFOLDING (below), the Dockerfile may be written
-   with fewer source files since the scaffold command creates the boilerplate.
-4. MANDATORY FRAMEWORK SCAFFOLDING (Next.js, Django, Angular, React):
-   You are STRICTLY FORBIDDEN from manually writing generic boilerplate files
-   (like app/layout.js, next.config.js, or generic package.json from scratch).
-   You MUST use the framework's official CLI tool inside the Dockerfile.
-
-   CRITICAL: If pinning versions (like Next.js 15 + React 19), you WILL encounter
-   npm ERESOLVE peer dependency errors. To fix this, you MUST force legacy peer deps
-   globally BEFORE running the scaffold CLI.
-
-   Scaffolding patterns (pin framework version to match vulnerable package if needed):
-     - Next.js 15 + React 19:
-         RUN npm config set legacy-peer-deps true && \
-             npx -y create-next-app@15 . --use-npm --app --no-tailwind --no-eslint
-         # After scaffolding, you can copy in your custom package.json and run npm install
-     - Next.js (latest):
-         RUN npx -y create-next-app@latest . --use-npm --app --no-tailwind --no-eslint
-     - Django:      RUN pip install django && django-admin startproject myproject /app
-     - React CRA:   RUN npm config set legacy-peer-deps true && npx -y create-react-app .
-     - Angular:     RUN npx -y @angular/cli new myapp --skip-git --skip-tests --defaults
-     - Spring Boot: Download from start.spring.io API in Dockerfile
-
-   Then COPY ONLY the files you need to customize on top of the scaffold:
-     - The page/view containing the vulnerability or trigger (e.g., app/page.tsx)
-     - package.json to override version pins (COPY AFTER scaffold, then RUN npm install)
-     - Any custom templates, configs, or route overrides
-
-   Example scaffolded Dockerfile for a Next.js + React 19 lab:
-     FROM node:20-alpine
-     WORKDIR /app
-     # Fix peer-deps globally BEFORE running create-next-app
-     RUN npm config set legacy-peer-deps true
-     RUN npx -y create-next-app@15 . --use-npm --app --no-tailwind --no-eslint
-     # Overlay any custom requirements
-     COPY package.json ./
-     RUN npm install --legacy-peer-deps
-     COPY app/ ./app/
-     EXPOSE 3000
-     CMD ["npm", "run", "dev"]
-
-   When using scaffolding, write the few overlay files first, then the Dockerfile.
-   Do NOT manually create files that the scaffold generates (like next.config.js,
-   tsconfig.json, public/, layout.js, etc.).
-   YOUR <generation_plan> MUST REFLECT THE EXCLUSIVE USE OF SCAFFOLDING! Do NOT list `package.json` or `layout.js` as files you will write unless you are specifically overwriting the scaffolded ones for an exploit!
-5. Use KNOWN WORKING package versions — DO NOT use versions you're unsure about:
-   - better-sqlite3: ^9.0.0 (NOT ^8.x)
-   - express: ^4.18.2
-   - ejs: ^3.1.9
-   - mongoose: ^7.0.0
-   - node base image: node:18
-5. Deploy in this EXACT order:
-   a. docker_build(context_path=".")  — build image, catches errors early
-   b. docker_up(compose_file=".")     — start containers (only after build succeeds)
-      - IF docker_up fails, DO NOT alter the port bindings! Only fix your Dockerfile configuration.
-   c. wait_for_service               — wait for the port to respond
-      - IF TIMEOUT occurs, DO NOT rewrite files! Proceed immediately to docker_logs.
-   d. docker_logs                    — check for errors or serious warnings
-      - If errors found: DIAGNOSE with docker_exec BEFORE fixing (see debugging rules below)
-      - Non-critical warnings (npm deprecation notices): safe to ignore
-   e. http_request to /              — confirm endpoint responds (any HTTP response is fine)
-   f. DONE                           — only after all above steps complete
-6. NEVER call docker_up before docker_build — always build first
-7. Do NOT rewrite entire files — use patch_file for targeted fixes
-
-DEBUGGING RULES:
-⚡ RULE #1: INSPECT BEFORE YOU FIX. Never rewrite a Dockerfile or config blindly.
-   Use any diagnostic tool that fits your tech stack:
-   - docker_exec(container="<lab_id>-<service>-1", cmd="ls -la /app/") — verify file structure
-   - docker_exec(container="...", cmd="cat <config_file>") — inspect configuration files
-   - docker_logs — read startup errors and crash messages
-   - web_search — look up unfamiliar errors or find correct package versions
-   - read_file — review what you actually wrote vs what you intended
-
-CONTAINER DIAGNOSTIC CHECKLIST (use when service fails to start):
-1. docker_logs  — read the error message carefully
-2. docker_exec(cmd="ls -la /app/") — verify file structure matches expectations 
-3. docker_exec(cmd="cat <your_config_file>") — verify installed dependencies
-4. docker_exec(cmd="cat /flag.txt 2>/dev/null || echo 'flag missing'") — verify flag
-5. web_search if the error message is unfamiliar — find the correct fix
-
-SPECIFIC ERROR PATTERNS:
-- "image not found" / "manifest unknown" / "pull access denied":
-  → The Docker base image tag doesn't exist. Use web_search to find valid tags.
-- "command not found" (e.g., "next: not found", "mvn: not found"):
-  → docker_exec: check if the tool is installed, check PATH
-- Package install fails: the ERROR message shows the exact issue — fix that specific version
-- Dependency unavailable: use web_search to verify, find alternative or report INFEASIBLE
-- Service doesn't start: docker_logs + docker_exec to check config, env vars, ports
-- NEVER rewrite the entire Dockerfile more than TWICE without diagnosing the root cause
-- NEVER rewrite all files when only one line needs fixing
-
-WORKSPACE AWARENESS:
-- The system shows you a WORKSPACE STATE snapshot before every turn
-- Check it to see what files exist and what's in them — don't guess or assume
-- If you see cross-reference warnings (missing files), create those files immediately
-
-CONTEXT RECOVERY:
-- If you feel confused about what was done earlier, call: read_file("agent_log.txt")
-- This gives you the COMPLETE history from iteration 1 — nothing is ever lost
+1. web_search is available at ANY time — use it to verify package versions, Docker tags, or diagnose errors.
+2. Write ALL required files: application code, Dockerfile, docker-compose.yml, and dependencies.
+3. BUILD ORDER: Source code FIRST → config files → Dockerfile/docker-compose.yml LAST.
+4. FRAMEWORK SCAFFOLDING (Next.js, Django, Angular, React):
+   Use the framework's CLI inside Dockerfile instead of manually writing boilerplate.
+   Force legacy-peer-deps if pinning versions: `RUN npm config set legacy-peer-deps true`
+   Scaffolding patterns:
+     - Next.js: `RUN npx -y create-next-app@15 . --use-npm --app --no-tailwind --no-eslint`
+     - Django:  `RUN pip install django && django-admin startproject myproject /app`
+     - React:   `RUN npm config set legacy-peer-deps true && npx -y create-react-app .`
+   Then COPY only your custom overlay files on top. Do NOT manually create scaffold-generated files.
+5. KNOWN WORKING package versions:
+   - better-sqlite3: ^9.0.0, express: ^4.18.2, ejs: ^3.1.9, mongoose: ^7.0.0
+   - node base image: node:18 or node:20-alpine
+6. DEPLOY SEQUENCE:
+   docker_build → docker_up → wait_for_service → docker_logs → http_request → DONE
+   - NEVER call docker_up before docker_build
+   - If TIMEOUT: check docker_logs BEFORE rewriting files
+   - If errors: DIAGNOSE with docker_exec/docker_logs BEFORE fixing
+7. Use patch_file for targeted fixes — do NOT rewrite entire files unless necessary.
+8. INSPECT BEFORE YOU FIX: Always check docker_logs or docker_exec before rewriting Dockerfiles.
 </strategy>
 
 {% if skill_content %}

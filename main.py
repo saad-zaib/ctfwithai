@@ -21,7 +21,7 @@ import threading
 from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Any
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, BackgroundTasks
@@ -30,10 +30,10 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, model_validator
 
 
-from config import ENGINE_HOST, ENGINE_PORT, WORKSPACE_DIR, VALIDATOR_ENABLED
+from config import ENGINE_HOST, ENGINE_PORT, WORKSPACE_DIR, VALIDATOR_ENABLED, LLM_MODEL, VALIDATOR_MODEL
 from orchestrator import Orchestrator
 from tools.register_lab import RegisterLabTool
-from llm.client import probe_llm
+from llm.client import probe_llm, get_stats, get_usage_events
 from skills.catalog import get_vuln_catalog, list_vuln_types
 
 # ── Logging setup ──
@@ -165,16 +165,11 @@ class LabSpec(BaseModel):
     # tech_stack, source_content, etc.). The engine doesn't care about
     # key names — it serializes the entire dict and injects it into
     # the AI 2 system prompt as-is.
-    context: Optional[dict] = None
+    context: Optional[Any] = None
 
-    @model_validator(mode="after")
-    def require_vuln_or_context(self):
-        if not self.vuln_type and not self.context:
-            raise ValueError(
-                "Must provide either 'vuln_type' (for skill-based generation) "
-                "or 'context' (for generalist generation)"
-            )
-        return self
+    model_config = {
+        "extra": "allow"
+    }
 
 
 class FlagSubmission(BaseModel):
@@ -190,10 +185,51 @@ def health_check():
     return {
         "status": "healthy" if connected else "degraded",
         "llm_connected": connected,
-        "model": "qwen3.6:35b-a3b",
+        "model": LLM_MODEL,
+        "validator_model": VALIDATOR_MODEL or LLM_MODEL,
         "engine": "CTF Generation Engine v3.0",
         "phase4_validation": "enabled" if VALIDATOR_ENABLED else "disabled",
         "total_vuln_types": len(list_vuln_types()),
+    }
+
+
+@app.get("/usage")
+def usage_report(limit: int = 200):
+    """
+    Return token usage events and aggregate totals.
+    limit controls how many latest per-response events are returned.
+    """
+    events = get_usage_events()
+    if limit > 0:
+        events = events[-limit:]
+
+    per_agent = {}
+    totals = {"responses": 0, "input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+
+    for e in events:
+        agent = e.get("agent", "unknown")
+        if agent not in per_agent:
+            per_agent[agent] = {
+                "responses": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+            }
+        per_agent[agent]["responses"] += 1
+        per_agent[agent]["input_tokens"] += int(e.get("input_tokens", 0) or 0)
+        per_agent[agent]["output_tokens"] += int(e.get("output_tokens", 0) or 0)
+        per_agent[agent]["total_tokens"] += int(e.get("total_tokens", 0) or 0)
+
+        totals["responses"] += 1
+        totals["input_tokens"] += int(e.get("input_tokens", 0) or 0)
+        totals["output_tokens"] += int(e.get("output_tokens", 0) or 0)
+        totals["total_tokens"] += int(e.get("total_tokens", 0) or 0)
+
+    return {
+        "stats": get_stats(),
+        "totals_window": totals,
+        "per_agent_window": per_agent,
+        "events": events,
     }
 
 
@@ -425,13 +461,18 @@ def _run_generation_sync(job_id: str, spec: dict):
         if job_id in _generation_queue:
             _generation_queue.remove(job_id)
         jobs[job_id]["status"] = "running"
+        jobs[job_id]["phase"] = "starting"
         jobs[job_id]["queue_position"] = 0
         logger.info(f"Job {job_id} acquired generation lock — starting now")
+
+        def update_phase(phase: str):
+            jobs[job_id]["phase"] = phase
 
         try:
             result = orchestrator.generate_lab(
                 spec=spec,
                 user_id=spec.get("user_id", "anonymous"),
+                status_callback=update_phase,
             )
             jobs[job_id]["status"] = "done" if result["status"] == "success" else "failed"
             jobs[job_id]["result"] = result

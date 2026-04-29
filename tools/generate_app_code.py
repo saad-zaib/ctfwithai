@@ -268,6 +268,7 @@ class GenerateAppCodeTool:
         return call_llm_for_json(
             system_prompt=IDENTITY_SECURITY_RESEARCHER,
             user_prompt=get_research_prompt(spec) + extra,
+            agent_label="builder_ai",
         )
 
     def stage_architecture(self, spec: dict, research: dict) -> dict:
@@ -275,6 +276,7 @@ class GenerateAppCodeTool:
         architecture = call_llm_for_json(
             system_prompt=IDENTITY_CTF_ARCHITECT,
             user_prompt=get_architecture_prompt(spec, research),
+            agent_label="builder_ai",
         )
         if "files" in architecture:
             architecture["files"].sort(key=lambda f: f.get("write_order", 99))
@@ -611,6 +613,7 @@ class GenerateAppCodeTool:
         result = call_llm_for_json(
             system_prompt=IDENTITY_AUDITOR,
             user_prompt=get_cross_reference_prompt(files_content, spec, architecture),
+            agent_label="builder_ai",
         )
 
         if result.get("all_consistent", True):
@@ -632,6 +635,7 @@ class GenerateAppCodeTool:
         result2 = call_llm_for_json(
             system_prompt=IDENTITY_AUDITOR,
             user_prompt=get_cross_reference_prompt(files_content_fixed, spec, architecture),
+            agent_label="builder_ai",
         )
         return result2.get("all_consistent", False)
 
@@ -671,6 +675,7 @@ class GenerateAppCodeTool:
         return call_llm_for_json(
             system_prompt=IDENTITY_ATTACKER,
             user_prompt=get_self_audit_prompt(player_visible, spec, vuln_type),
+            agent_label="builder_ai",
         )
 
     # ─────────────────────────────────────────────────────────────
@@ -726,6 +731,7 @@ class GenerateAppCodeTool:
                 fix_type=fix_type,
             ),
             temperature=0.2,  # Very low for precise fixes
+            agent_label="builder_ai",
         )
 
         # Strip markdown fences
@@ -767,6 +773,7 @@ class GenerateAppCodeTool:
         llm_result = call_llm_for_json(
             system_prompt=IDENTITY_VULN_VERIFIER,
             user_prompt=get_vuln_verification_prompt(content, vuln_type, spec),
+            agent_label="builder_ai",
         )
 
         is_present = (
@@ -868,6 +875,7 @@ class GenerateAppCodeTool:
             system_prompt=IDENTITY_CTF_ARCHITECT,
             user_prompt=prompt,
             temperature=0.4,
+            agent_label="builder_ai",
         )
 
         # Strip markdown fences
@@ -898,6 +906,7 @@ class GenerateAppCodeTool:
                         f"CURRENT FILE CONTENT:\n{current_content}\n\n"
                         f"Return ONLY the complete fixed file content."
                     ),
+                    agent_label="builder_ai",
                 )
                 if fixed_content.startswith("```"):
                     lines = fixed_content.split("\n")
@@ -921,6 +930,7 @@ class GenerateAppCodeTool:
                     f"Which file needs to change and what should change?\n\n"
                     f"Respond with JSON: {{\"file\": \"path\", \"fix\": \"description\"}}"
                 ),
+                agent_label="builder_ai",
             )
             self._fix_consistency_issue(fix_plan, lab_dir, spec, architecture)
 
@@ -942,6 +952,7 @@ class GenerateAppCodeTool:
                 f"- None of the hints reveal the flag value directly\n\n"
                 f"Respond with JSON: {{\"hints\": [\"hint1\", \"hint2\", \"hint3\"]}}"
             ),
+            agent_label="builder_ai",
         )
         return result.get("hints", ["Think about user input.", "Consider injection.", "Try special characters."])
 
@@ -966,6 +977,7 @@ class GenerateAppCodeTool:
                 f"  \"real_world_context\": \"...\"\n"
                 f"}}"
             ),
+            agent_label="builder_ai",
         )
 
     def _discover_written_files(self, lab_dir: Path) -> list:
