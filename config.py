@@ -111,3 +111,30 @@ VALIDATOR_ENABLED = os.getenv("VALIDATOR_ENABLED", "true").lower() == "true"
 # Phase 2: Max generation+validation retry attempts
 MAX_GENERATION_RETRIES = int(os.getenv("MAX_GENERATION_RETRIES", "3"))
 
+# ─────────────────────────────────────────────
+# GENERATION TIERS
+# ─────────────────────────────────────────────
+# Per-tier timeout configuration (seconds)
+# code_gen: AI writes all code from scratch
+TIER_CODE_GEN_BUILD_TIMEOUT   = int(os.getenv("TIER_CODE_GEN_BUILD_TIMEOUT", "300"))
+TIER_CODE_GEN_STARTUP_TIMEOUT = int(os.getenv("TIER_CODE_GEN_STARTUP_TIMEOUT", "30"))
+TIER_CODE_GEN_TOTAL_MAX       = int(os.getenv("TIER_CODE_GEN_TOTAL_MAX", "330"))
+
+# pre_built: Deploy real software from Docker Hub images
+TIER_PRE_BUILT_BUILD_TIMEOUT   = int(os.getenv("TIER_PRE_BUILT_BUILD_TIMEOUT", "120"))
+TIER_PRE_BUILT_STARTUP_TIMEOUT = int(os.getenv("TIER_PRE_BUILT_STARTUP_TIMEOUT", "120"))
+TIER_PRE_BUILT_TOTAL_MAX       = int(os.getenv("TIER_PRE_BUILT_TOTAL_MAX", "240"))
+
+# hybrid: AI writes custom app + deploys real backend software
+TIER_HYBRID_BUILD_TIMEOUT   = int(os.getenv("TIER_HYBRID_BUILD_TIMEOUT", "360"))
+TIER_HYBRID_STARTUP_TIMEOUT = int(os.getenv("TIER_HYBRID_STARTUP_TIMEOUT", "240"))
+TIER_HYBRID_TOTAL_MAX       = int(os.getenv("TIER_HYBRID_TOTAL_MAX", "600"))
+
+# Memory limits (MB) — enforced in docker-compose deploy.resources.limits.memory
+LAB_MAX_MEMORY_MB = int(os.getenv("LAB_MAX_MEMORY_MB", "512"))
+
+# Maximum Docker image size (bytes) — 1GB
+LAB_MAX_IMAGE_SIZE_BYTES = int(os.getenv("LAB_MAX_IMAGE_SIZE_BYTES", str(1024 * 1024 * 1024)))
+
+# Maximum acceptable CMS boot time (seconds)
+LAB_MAX_STARTUP_WAIT = int(os.getenv("LAB_MAX_STARTUP_WAIT", "120"))

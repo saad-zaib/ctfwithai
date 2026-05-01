@@ -325,19 +325,13 @@ class ReActAgent:
         # ── Workspace Intelligence Layer ──────────────────────────────────
         self.intelligence = WorkspaceIntelligence(workspace)
 
-        self.skill_content = load_skill(spec.get("vuln_type", "")) if spec.get("vuln_type") else None
-        self.system_prompt = render_system_prompt(spec, self.skill_content)
+        self.skill_content = None  # Skills removed — always use generalist/context mode
+        self.system_prompt = render_system_prompt(spec, skill_content=None)
 
     def _initial_messages(self) -> list:
-        vuln_label = self.spec.get("vuln_type") or "the vulnerability described in the writeup context"
-        research_goal = (
-            PHASE_GOALS["research"] if not self.skill_content
-            else (
-                "The skill blueprint above provides the vulnerability pattern. "
-                "You may still use web_search to verify Docker image tags, package versions, "
-                "or framework compatibility before writing files. All tools remain available."
-            )
-        )
+        ctx = self.spec.get("context", {})
+        vuln_label = (ctx.get("vuln_summary", "") if isinstance(ctx, dict) else "") or "the vulnerability described in the writeup context"
+        research_goal = PHASE_GOALS["research"]
 
         # ── Extract vuln_nature info from context (generalist mode) ────────
         vuln_nature_info = ""

@@ -14,6 +14,7 @@ Endpoints:
 import io
 import logging
 import asyncio
+import sys
 import uuid
 import zipfile
 import shutil
@@ -484,14 +485,25 @@ def _run_generation_sync(job_id: str, spec: dict):
 
 async def _run_generation(job_id: str, spec: dict):
     """Async wrapper that delegates to the lock-protected sync function."""
-    await asyncio.get_event_loop().run_in_executor(
-        None, _run_generation_sync, job_id, spec,
-    )
+    try:
+        await asyncio.get_event_loop().run_in_executor(
+            None, _run_generation_sync, job_id, spec,
+        )
+    except asyncio.CancelledError:
+        logger.warning(f"Generation job {job_id} was cancelled (server shutting down)")
+        if job_id in jobs:
+            jobs[job_id]["status"] = "failed"
+            jobs[job_id]["result"] = {"error": "Generation cancelled — server shutting down"}
 
 
 # ── Entry point ──
 
 if __name__ == "__main__":
+    # Windows asyncio compatibility: use SelectorEventLoop to avoid
+    # ProactorEventLoop issues with subprocess + signal handling.
+    # On Linux this is a no-op (already uses SelectorEventLoop).
+    if sys.platform == "win32":
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     uvicorn.run(
         "main:app",
         host=ENGINE_HOST,
@@ -499,4 +511,3 @@ if __name__ == "__main__":
         reload=False,
         log_level="info",
     )
-    

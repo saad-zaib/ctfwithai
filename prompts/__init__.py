@@ -32,29 +32,23 @@ def render_system_prompt(
     skill_content: str | None = None,
 ) -> str:
     """
-    Render the Jinja2 system prompt with spec and skill injection.
+    Render the Jinja2 system prompt with spec and context injection.
 
-    Two modes:
-      1. Skill-based: vuln_type is set → loads skill blueprint, injects it
-      2. Generalist:  context is set   → serializes context as writeup_context
+    Always uses generalist mode: context blob is serialized as writeup_context.
+    Skill blueprints are no longer used.
 
     Args:
         spec: Lab specification dict.
-        skill_content: Optional skill markdown to inject. If None, auto-loads from skills/.
+        skill_content: Deprecated, ignored. Kept for signature compatibility.
 
     Returns:
         Fully rendered system prompt string.
     """
-    # Auto-load skill if not provided (only when vuln_type exists)
-    if skill_content is None and spec.get("vuln_type"):
-        from skills import load_skill
-        skill_content = load_skill(spec.get("vuln_type", ""))
-
-    # Resolve language/framework: user-specified > context > catalog default > None
+    # Resolve language/framework from spec or context
     language = spec.get("language")
     framework = spec.get("framework")
 
-    # ── Extract from context blob (generalist mode) ──
+    # ── Extract from context blob ──
     writeup_context = ""
     ctx = spec.get("context")
     if ctx and isinstance(ctx, dict):
@@ -75,6 +69,9 @@ def render_system_prompt(
             # Build a human-readable header from condensed_context
             cc_lines = [
                 "=== BUILD INSTRUCTIONS (from writeup analysis) ===",
+                f"Generation Tier: {clean_ctx.get('generation_tier', 'code_gen')}",
+                f"Target Software: {json.dumps(clean_ctx.get('target_software')) if clean_ctx.get('target_software') else 'None (code generation)'}",
+                f"Plugin/Module: {json.dumps(clean_ctx.get('plugin_or_module')) if clean_ctx.get('plugin_or_module') else 'None'}",
                 f"Vulnerability: {cc.get('what_the_vuln_is', 'N/A')}",
                 f"Setup: {cc.get('how_to_set_it_up', 'N/A')}",
                 f"Affected versions: {cc.get('affected_versions', 'N/A')}",
@@ -85,16 +82,6 @@ def render_system_prompt(
             writeup_context = "\n".join(cc_lines) + "\n" + json.dumps(clean_ctx, indent=2, default=str)
         else:
             writeup_context = json.dumps(clean_ctx, indent=2, default=str)
-
-    # ── Catalog defaults (only for skill-based mode) ──
-    if not language and spec.get("vuln_type"):
-        try:
-            from skills.catalog import get_best_language
-            language, default_framework = get_best_language(spec.get("vuln_type", ""))
-            if not framework:
-                framework = default_framework
-        except ImportError:
-            pass
 
     env = Environment(
         loader=FileSystemLoader([str(_PROMPTS_DIR), str(_SKILLS_DIR)]),
@@ -109,7 +96,7 @@ def render_system_prompt(
         description=spec.get("description", ""),
         language=language,
         framework=framework,
-        skill_content=skill_content or "",
+        skill_content="",
         writeup_context=writeup_context,
         tool_descriptions=_get_tool_descriptions(),
     )

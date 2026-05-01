@@ -48,6 +48,16 @@ class Orchestrator:
             ctx_preview = str(ctx)[:200] if ctx else "empty"
             logger.info(f"[Orchestrator] Generalist: {ctx_preview}")
 
+        # Extract generation tier from context (code_gen, pre_built, hybrid)
+        generation_tier = "code_gen"
+        target_software = None
+        if isinstance(spec.get("context"), dict):
+            generation_tier = spec["context"].get("generation_tier", "code_gen")
+            target_software = spec["context"].get("target_software")
+        logger.info(f"[Orchestrator] Generation tier: {generation_tier}")
+        if target_software:
+            logger.info(f"[Orchestrator] Target software: {target_software}")
+
         start_time = time.time()
         sandbox = DockerSandbox()
         usage_start_idx = len(get_usage_events())
@@ -121,6 +131,7 @@ class Orchestrator:
                         spec=spec,
                         workspace_dir=str(sandbox.host_workspace_dir),
                         service_url=service_url,
+                        sandbox=sandbox,
                     )
                     v_status = validation.get("validation_status", "unknown")
                     v_flag = validation.get("found_flag", False)
@@ -203,6 +214,8 @@ class Orchestrator:
                 "flag": spec.get("flag", "CTF{flag_not_found}"),
                 "vuln_type": spec.get("vuln_type") or "custom",
                 "ports": {"web_service": assigned_port},
+                "generation_tier": generation_tier,
+                "target_software": target_software,
             }
             (meta_dir / "challenge.json").write_text(json.dumps(challenge_data, indent=2))
 
@@ -247,9 +260,12 @@ class Orchestrator:
                 "validation_elapsed":  validation.get("elapsed", 0),
                 "validation_details":  validation.get("details", ""),
                 "validation_log_path": validation.get("log_path", ""),
+                "generation_tier":     generation_tier,
+                "target_software":     target_software,
                 "message": (
                     f"Lab ready! Target: {service_urls.get('app')} | "
                     f"Time: {par_time}s | Iterations: {result.get('iterations', '?')} | "
+                    f"Tier: {generation_tier} | "
                     f"Validation: {validation.get('validation_status', 'skipped')}"
                 ),
                 "token_usage": self._build_token_usage_report(usage_start_idx),

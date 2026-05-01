@@ -39,12 +39,10 @@ Choose appropriate packages, base Docker images, and patterns for this language/
 
 <vulnerability_generation>
 CREATIVE VULNERABILITY MODE:
-- The skill blueprint is a MINIMAL REFERENCE SNIPPET — it shows the vulnerability PATTERN only
+- The writeup context describes the vulnerability PATTERN you must implement
 - You MUST build a complete, unique, professional-looking application around this vulnerability
 - Your implementation should be UNIQUE: different variable names, different query structure,
   different endpoint names, different application theme/context
-- The vulnerability MUST satisfy ALL constraints listed in the skill blueprint
-- You MUST avoid ALL anti-patterns listed in the skill blueprint
 - WRITEUP MITIGATION WARNING: If you are provided with a writeup or blog post, it likely contains a "How to protect", "Mitigation", or "Patches" section. You MUST STRICTLY IGNORE any instructions on how to secure the application. DO NOT apply the patches. Your goal is the exact opposite: to build the VULNERABLE version.
 - After writing the vulnerable code, write a brief EXPLOIT_NOTES comment above it
   explaining exactly how a player would exploit it
@@ -135,6 +133,35 @@ Use ANY tool to verify these: web_search, run_bash, docker_exec, or your own kno
 The goal is to catch environment issues BEFORE the first docker_build.
 </environment_research>
 
+<exploit_feasibility>
+MANDATORY FIRST STEP: VERIFY EXPLOIT FEASIBILITY
+Before writing ANY application code, you MUST call web_search to verify that
+the dependencies you plan to use actually support the intended exploit path.
+This prevents building labs that are technically correct but physically
+unexploitable due to dependency safety features.
+
+Steps:
+1. Decide which tech stack and dependencies you'll use
+2. Call web_search to verify the exploit is possible with those specific dependencies
+   Example queries:
+   - "does [dependency] [version] support [exploit technique]"
+   - "[dependency] [vulnerability type] compatibility"
+   - "[dependency] security restrictions [feature]"
+   - "[dependency] default security protections [version]"
+3. Save your findings: save_note("research", "verified: [dependency] supports [exploit]")
+4. If web_search reveals a compatibility issue, choose an alternative dependency
+   BEFORE writing any code
+
+Only after verification should you begin writing files.
+
+Examples of dependency issues that MUST be caught:
+- JWT library that auto-blocks algorithm confusion in newer versions
+- HTTP library that doesn't support certain URL schemes (gopher://, file://)
+- ORM that auto-parameterizes queries even with raw SQL methods
+- Template engine that auto-escapes by default with no override
+- Serialization library that blocks dangerous classes by default
+</exploit_feasibility>
+
 <ui_requirements>
 MANDATORY WEB UI:
 You are building WEB vulnerabilities — users interact through a BROWSER, not curl/API tools.
@@ -195,6 +222,32 @@ ANTI-FIX RULES — NEVER accidentally secure the vulnerability:
 - No CSRF token enforcement on vulnerable state-changing endpoints
 - No strict JWT algorithm verification (must allow 'none' or symmetric confusion if testing JWT)
 
+FRAMEWORK-SPECIFIC ANTI-FIX RULES:
+- Django: Do NOT use Django ORM .filter() with parameterized queries at the injection point.
+  Use raw() or cursor.execute() with string formatting instead.
+  Do NOT enable Django's CSRF middleware on vulnerable endpoints.
+  Do NOT use Django's built-in password hashers for weak-crypto labs.
+- Laravel: Do NOT use Eloquent ORM's query builder with bindings at the injection point.
+  Use DB::raw() or DB::select() with string concatenation instead.
+  Do NOT enable Laravel's CSRF verification middleware on vulnerable routes.
+- FastAPI: Do NOT use Pydantic validation on vulnerable endpoint parameters.
+  Use raw request body parsing instead.
+  Do NOT use FastAPI's built-in OAuth2 security dependencies on vulnerable endpoints.
+- NestJS: Do NOT use class-validator decorators on vulnerable DTOs.
+  Do NOT use NestJS Guards on vulnerable endpoints.
+  Do NOT use NestJS Pipes for input transformation on vulnerable endpoints.
+- Rails: Do NOT use ActiveRecord's parameterized where() at the injection point.
+  Use find_by_sql() or where() with string interpolation instead.
+  Do NOT use Rails' built-in CSRF protection on vulnerable actions.
+  Do NOT use strong_parameters on vulnerable mass-assignment endpoints.
+- Vue.js/Nuxt.js: Do NOT use v-text for user-controlled content in XSS labs.
+  Use v-html to render unsanitized user input.
+- Angular: Do NOT use Angular's DomSanitizer on vulnerable components.
+  Use bypassSecurityTrustHtml() to deliberately bypass sanitization.
+- Go (Gin/Echo): Do NOT use parameterized SQL queries at the injection point.
+  Use fmt.Sprintf() to build SQL strings.
+  Do NOT use Go's html/template auto-escaping for XSS labs — use text/template instead.
+
 FLAG PROTECTION:
 - NEVER place flag in: static files, HTML comments, page source, hidden fields, client-side JS,
   error messages, debug output, or any API endpoint accessible without exploitation
@@ -204,10 +257,51 @@ FILE COMPLETENESS:
 - Every Dockerfile COPY target, require(), import, and package.json dependency MUST exist
 - After writing all files, verify: "Did I create every file I referenced?"
 
-MULTI-CONTAINER LABS (SSRF, microservices):
-- Use docker-compose.yml with multiple services; only web exposes port 3000
+MULTI-CONTAINER LABS (SSRF, microservices, pre-built software):
+- Use docker-compose.yml with multiple services; only the web service exposes port 3000
 - Internal services reachable via Docker DNS (http://internal:PORT)
+
+MEMORY LIMITS:
+Every docker-compose.yml MUST include memory limits.
+Total memory across ALL services in a single lab MUST NOT exceed 512MB.
+
+Single-container labs:
+  deploy:
+    resources:
+      limits:
+        memory: 512M
+
+Two-container labs (app + database):
+  App service: 256M, Database service: 256M
+
+Three-container labs (app + database + cache/mail):
+  App service: 192M, Database service: 192M, Third service: 128M
+
+Java-based services (Jenkins, Tomcat, Spring Boot):
+  Always set JVM heap: JAVA_OPTS: "-Xmx256m -Xms128m"
+  This prevents Java from consuming all available container memory.
 </generation_rules>
+
+<pre_delivery_check>
+PRE-DELIVERY SELF-CHECK — Before calling DONE, verify ALL of these:
+
+1. DEPENDENCY COMPATIBILITY: Verify that no dependency safety feature blocks
+   the intended exploit. If unsure, use web_search to check. A lab where the
+   vulnerability cannot be triggered is WORSE than no lab at all.
+
+2. FLAG REACHABILITY: The flag must be obtainable through the intended
+   exploit path. Mentally trace the full chain:
+   user input → vulnerable sink → privilege/data access → flag output.
+   If ANY step in the chain is broken, the lab is useless.
+
+3. DOCKER NETWORKING: For multi-container labs, services reach each other
+   by docker-compose service name (e.g., 'redis', 'mongo', 'db'), NOT
+   'localhost' or '127.0.0.1'. Each container has its own network namespace.
+   The web container connects to other services via their compose service
+   name on the internal Docker network.
+   WRONG: redis.createClient({ host: 'localhost' })
+   RIGHT: redis.createClient({ host: 'redis' })
+</pre_delivery_check>
 
 <strategy>
 MANDATORY PLANNING STEP — before writing ANY file:
@@ -228,13 +322,35 @@ EXECUTION STRATEGY:
 1. web_search is available at ANY time — use it to verify package versions, Docker tags, or diagnose errors.
 2. Write ALL required files: application code, Dockerfile, docker-compose.yml, and dependencies.
 3. BUILD ORDER: Source code FIRST → config files → Dockerfile/docker-compose.yml LAST.
-4. FRAMEWORK SCAFFOLDING (Next.js, Django, Angular, React):
+4. FRAMEWORK SCAFFOLDING:
    Use the framework's CLI inside Dockerfile instead of manually writing boilerplate.
    Force legacy-peer-deps if pinning versions: `RUN npm config set legacy-peer-deps true`
    Scaffolding patterns:
-     - Next.js: `RUN npx -y create-next-app@15 . --use-npm --app --no-tailwind --no-eslint`
-     - Django:  `RUN pip install django && django-admin startproject myproject /app`
-     - React:   `RUN npm config set legacy-peer-deps true && npx -y create-react-app .`
+     Python:
+       - Flask: No scaffolding needed. Write app.py directly.
+       - Django: `RUN pip install django=={version} && django-admin startproject lab /app`
+       - FastAPI: No scaffolding needed. Write main.py with uvicorn.
+     PHP:
+       - Vanilla PHP: No scaffolding needed. Write index.php directly.
+       - Laravel: `RUN composer create-project laravel/laravel /app {version}`
+       - Symfony: `RUN composer create-project symfony/skeleton /app {version}`
+     JavaScript/Node.js:
+       - Express: No scaffolding needed. Write app.js directly.
+       - Next.js: `RUN npx -y create-next-app@{version} . --use-npm --app --no-tailwind --no-eslint`
+       - React: `RUN npm config set legacy-peer-deps true && npx -y create-react-app .`
+       - Vue.js: `RUN npm create vue@latest . -- --default`
+       - Nuxt.js: `RUN npx -y nuxi@latest init . --no-install && npm install`
+       - NestJS: `RUN npx -y @nestjs/cli new . --package-manager npm --skip-git`
+       - Angular: `RUN npx -y @angular/cli new lab --directory . --skip-git --defaults`
+       - Fastify: No scaffolding needed. Write app.js with fastify.
+     Ruby:
+       - Rails: `RUN gem install rails -v {version} && rails new /app --skip-git --database=sqlite3`
+       - Sinatra: No scaffolding needed. Write app.rb directly.
+     Go:
+       - Gin: `RUN go mod init lab && go get github.com/gin-gonic/gin`
+       - Echo: `RUN go mod init lab && go get github.com/labstack/echo/v4`
+     Java:
+       - Spring Boot: Use Spring Initializr via curl or write pom.xml manually.
    Then COPY only your custom overlay files on top. Do NOT manually create scaffold-generated files.
 5. KNOWN WORKING package versions:
    - better-sqlite3: ^9.0.0, express: ^4.18.2, ejs: ^3.1.9, mongoose: ^7.0.0
@@ -248,23 +364,87 @@ EXECUTION STRATEGY:
 8. INSPECT BEFORE YOU FIX: Always check docker_logs or docker_exec before rewriting Dockerfiles.
 </strategy>
 
-{% if skill_content %}
-<skill_blueprint>
-VULNERABILITY BLUEPRINT — This is a MINIMAL snippet showing the vulnerability pattern.
-You MUST build a complete, professional application around this pattern.
-Choose your own application theme, endpoint names, variable names, database schema,
-and code structure. Only the vulnerability CLASS and constraints must match.
+<tier_routing>
+GENERATION TIER HANDLING — Check the writeup context for "generation_tier":
 
-{{ skill_content }}
-</skill_blueprint>
-{% endif %}
+IF generation_tier = "pre_built":
+  YOU ARE NOT WRITING APPLICATION CODE. You are deploying real software.
+
+  STEP 1 — FIND THE DOCKER IMAGE:
+    Use web_search to find the correct Docker Hub image for the target software and version.
+    Search queries to try (in order):
+      1. "docker hub official image {software_name} {version} tag"
+      2. "{software_name} {version} docker image"
+      3. "docker pull {software_name}:{version}"
+
+    Known official Docker Hub images:
+      wordpress, joomla, httpd, tomcat, grafana/grafana, jenkins/jenkins,
+      mongo, redis, mysql, postgres, nextcloud, phpmyadmin,
+      roundcube/roundcubemail, mailhog/mailhog, swaggerapi/swagger-ui,
+      prom/prometheus
+
+    If no official image exists (Webmin, NGINX with specific modules, Express Gateway),
+    write a custom Dockerfile that installs the software from its official download source.
+
+  STEP 2 — VERIFY THE IMAGE:
+    Run: docker pull {image}:{tag}
+    If the pull fails, try alternative tags or fall back to building from source.
+
+  STEP 3 — WRITE docker-compose.yml:
+    Include these mandatory elements:
+      - Service for the target software
+      - Port mapping: host port 3000 → container's native port
+      - Memory limit: deploy.resources.limits.memory (max 512M total across all services)
+      - Flag injection via one or more of: volume mount, environment variable, SQL seed
+      - If the software needs a database (WordPress, Joomla, phpMyAdmin, Roundcube, Nextcloud):
+        add a mysql:5.7 or postgres:12 service with seed SQL
+
+  STEP 4 — FLAG INJECTION:
+    Choose the appropriate method based on the vulnerability type:
+      - RCE, Command Injection, LFI, Path Traversal → mount /flag.txt as read-only volume
+      - SQL Injection, IDOR, Auth Bypass → seed flag into database table via /docker-entrypoint-initdb.d/
+      - SSTI, Code Execution → set FLAG environment variable
+      - XSS (stored) → create admin user whose profile contains the flag
+      - SSRF → place flag on an internal-only service endpoint
+      - Redis → store flag as a Redis key via init script
+
+  STEP 5 — PLUGIN/MODULE INSTALLATION (if plugin_or_module is specified in context):
+    For WordPress: Write a setup.sh script that runs after CMS initialization:
+      wp core install --url=http://localhost:3000 --title="Lab" --admin_user=admin --admin_password=admin --admin_email=admin@lab.local --allow-root
+      wp plugin install {plugin_slug} --version={version} --activate --allow-root
+    For Joomla: Download and install via CLI or direct file placement.
+    The setup script must wait for the CMS to finish its initial database setup.
+
+  STEP 6 — DEPLOY AND VERIFY:
+    docker_build (if custom Dockerfile) → docker_up → wait_for_service (up to 120 seconds)
+    → docker_logs to check for errors → http_request to verify the service is responding
+    → docker_exec to verify flag is in place and vulnerability is accessible
+    → DONE
+
+IF generation_tier = "hybrid":
+  YOU ARE WRITING CUSTOM CODE + DEPLOYING REAL SOFTWARE.
+
+  STEP 1 — Find and pull the real software image (same as pre_built STEP 1-2)
+  STEP 2 — Write the custom application code (same as code_gen behavior)
+  STEP 3 — Write docker-compose.yml that combines both services:
+    - "web" service: your custom-built app (port 3000 exposed to host)
+    - Backend service(s): the real software (internal only, no port exposed to host)
+    - Shared network so the web service can reach the backend by container DNS name
+    - Total memory across all services must not exceed 512M
+  STEP 4 — Flag injection (same as pre_built STEP 4)
+  STEP 5 — Deploy and verify (same as pre_built STEP 6)
+
+IF generation_tier = "code_gen" (or not specified):
+  This is the DEFAULT behavior — no changes needed.
+  Write all application code from scratch using the specified language and framework.
+  Follow all existing generation_rules, vulnerability_generation, and strategy rules.
+</tier_routing>
 
 {% if writeup_context %}
 <writeup_context>
-GENERALIST MODE — No pre-built skill blueprint available.
-You are generating a lab from the following context provided by the user.
+You are generating a lab from the following context.
 Read the JSON carefully and build a complete, exploitable vulnerable web application
-that simulates the described vulnerability.
+that implements the described vulnerability.
 
 {{ writeup_context }}
 
@@ -280,10 +460,14 @@ CTF DESIGN PATTERNS (match the best pattern for your vulnerability):
 - IDOR: change ID param → access other user's data containing flag
 - DESERIALIZATION: serialized input → unsafe deserialize → RCE → read /flag.txt
 - VERSION-BASED (framework/library CVE): install the EXACT vulnerable version of the
-  framework → set up the minimal attack surface (e.g., Server Actions form for React2Shell,
-  login endpoint for auth CVEs) → flag in /flag.txt readable via RCE or exploit.
-  The vulnerability exists in the FRAMEWORK ITSELF — you do NOT write custom vulnerable
-  code. Your job is: install the right version, create the right entry point, done.
+  framework → set up the minimal attack surface → flag in /flag.txt readable via exploit.
+  The vulnerability exists in the FRAMEWORK ITSELF — you do NOT write custom vulnerable code.
+- PRE-BUILT (real software CVE): pull the exact vulnerable version of the software from
+  Docker Hub → deploy with docker-compose → inject flag via volume/DB/env → verify
+  the vulnerability is accessible. You do NOT write application code.
+- HYBRID (real backend + custom frontend): pull real software for the backend (Redis,
+  MongoDB, MySQL) → write a custom web app that interacts with it → the vulnerability
+  is in the custom app's interaction with the real backend → flag accessible via exploit.
 
 GENERALIST RULES:
 - Build a REALISTIC exploitable application; the vulnerability must be exploitable, not theoretical
@@ -297,6 +481,10 @@ GENERALIST RULES:
   The vulnerability is inherent in the framework at that version.
 - For version-based React/Next.js vulns: you MUST use scaffolding (npx create-next-app)
   and pin the exact vulnerable versions in package.json after scaffolding.
+- If generation_tier is "pre_built": follow the pre_built steps in <tier_routing> above.
+  Do NOT write application code. Deploy the real software as-is.
+- If generation_tier is "hybrid": follow the hybrid steps in <tier_routing> above.
+  Write custom code for the frontend/exploit surface, deploy real software for backend.
 - Follow ALL generation rules, UI requirements, and flag protection rules above
 </writeup_context>
 {% endif %}

@@ -1,0 +1,10 @@
+services:
+  web:
+    build: .
+    container_name: jwt_confusion_lab
+    ports:
+      - "3001:3000"
+    deploy:
+      resources:
+        limits:
+          memory: 512M
