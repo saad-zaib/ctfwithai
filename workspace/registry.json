@@ -2528,5 +2528,28 @@
         "web_service": 3002
       }
     }
+  },
+  "lab_d4fce960": {
+    "lab_id": "lab_d4fce960",
+    "user_id": "user_20e2c9e3b0ea",
+    "session_token": "defb97a4-3e3b-4310-9bf9-a78b1425307b",
+    "created_at": "2026-05-03T17:34:34.574169",
+    "expires_at": "2026-05-03T19:34:34.574169",
+    "service_urls": {
+      "app": "http://localhost:3003"
+    },
+    "par_time": 142.79,
+    "lab_dir": "workspace\\lab_d4fce960",
+    "status": "active",
+    "challenge": {
+      "title": "Custom Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "medium",
+      "flag": "CTF{SSRF_D4045E0F}",
+      "ports": {
+        "web_service": 3003
+      }
+    }
   }
 }
