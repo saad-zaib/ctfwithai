@@ -31,10 +31,24 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, model_validator
 
 
-from config import ENGINE_HOST, ENGINE_PORT, WORKSPACE_DIR, VALIDATOR_ENABLED, LLM_MODEL, VALIDATOR_MODEL
+from config import (
+    ENGINE_HOST,
+    ENGINE_PORT,
+    WORKSPACE_DIR,
+    VALIDATOR_ENABLED,
+    LLM_MODEL,
+    VALIDATOR_MODEL,
+    MODEL_RESEARCHER,
+    MODEL_ARCHITECT,
+    MODEL_CODER,
+    MODEL_CRITIC,
+    MODEL_DEVOPS,
+    MODEL_VALIDATOR,
+)
 from orchestrator import Orchestrator
 from tools.register_lab import RegisterLabTool
 from llm.client import probe_llm, get_stats, get_usage_events
+from sandbox import check_docker_access
 from skills.catalog import get_vuln_catalog, list_vuln_types
 
 # ── Logging setup ──
@@ -62,7 +76,8 @@ if DEBUG_MODE:
 
 # Suppress noisy HTTP library logs even in debug mode (they drown out useful output)
 for noisy_logger in ("httpcore", "httpx", "httpcore.connection", "httpcore.http11",
-                      "urllib3", "urllib3.connectionpool", "hpack"):
+                      "urllib3", "urllib3.connectionpool", "hpack",
+                      "LiteLLM", "litellm"):
     logging.getLogger(noisy_logger).setLevel(logging.WARNING)
 
 # Suppress repetitive uvicorn access logs for job-polling endpoints
@@ -183,11 +198,23 @@ class FlagSubmission(BaseModel):
 def health_check():
     """Check engine and LLM connectivity"""
     connected = probe_llm()
+    docker_ok, docker_msg = check_docker_access()
+    overall_healthy = connected and docker_ok
     return {
-        "status": "healthy" if connected else "degraded",
+        "status": "healthy" if overall_healthy else "degraded",
         "llm_connected": connected,
+        "docker_connected": docker_ok,
+        "docker_message": docker_msg[:300],
         "model": LLM_MODEL,
         "validator_model": VALIDATOR_MODEL or LLM_MODEL,
+        "agent_models": {
+            "researcher": MODEL_RESEARCHER,
+            "architect": MODEL_ARCHITECT,
+            "coder": MODEL_CODER,
+            "critic": MODEL_CRITIC,
+            "devops": MODEL_DEVOPS,
+            "validator": MODEL_VALIDATOR,
+        },
         "engine": "CTF Generation Engine v3.0",
         "phase4_validation": "enabled" if VALIDATOR_ENABLED else "disabled",
         "total_vuln_types": len(list_vuln_types()),

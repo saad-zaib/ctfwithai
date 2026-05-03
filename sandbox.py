@@ -33,6 +33,25 @@ SKILLS_DIR = Path(__file__).parent / "skills"
 _allocated_ports: set[int] = set()
 
 
+def check_docker_access() -> tuple[bool, str]:
+    """
+    Quick preflight to verify Docker daemon access from this process.
+    """
+    try:
+        res = subprocess.run(
+            ["docker", "info"],
+            capture_output=True,
+            text=True,
+            timeout=12,
+        )
+        if res.returncode == 0:
+            return True, "Docker daemon reachable."
+        err = (res.stderr or res.stdout or "").strip()
+        return False, err or "Docker info failed."
+    except Exception as e:
+        return False, str(e)
+
+
 class DockerSandbox:
     """
     Manages an isolated Docker container for CTF lab building.
@@ -46,7 +65,9 @@ class DockerSandbox:
 
         self.workspace_root = Path(workspace_root)
         self.workspace_root.mkdir(parents=True, exist_ok=True)
-        self.container_name = f"ctf_sandbox_{uuid.uuid4().hex[:8]}"
+        # container_name is set deterministically in start() based on lab_id
+        # so stale containers from crashed runs are killed on re-entry
+        self.container_name = None
         self.host_workspace_dir = None
         self.is_running = False
         self.assigned_port = self._allocate_port()  # Dynamic port
@@ -92,6 +113,9 @@ class DockerSandbox:
 
     def start(self, lab_id: str):
         """Spin up the sandbox container."""
+        # Deterministic name based on lab_id: stale containers from crashes are
+        # forcibly removed before the new one starts, preventing port/name conflicts.
+        self.container_name = f"ctf_sandbox_{lab_id}"
         self.host_workspace_dir = self.workspace_root / lab_id
 
         # Clean up if exists from previous run
@@ -99,7 +123,7 @@ class DockerSandbox:
             shutil.rmtree(self.host_workspace_dir, ignore_errors=True)
         self.host_workspace_dir.mkdir(parents=True, exist_ok=True)
 
-        # Kill any existing sandbox with the same name
+        # Kill any existing sandbox with the same name (crashed / orphaned run)
         subprocess.run(
             ["docker", "rm", "-f", self.container_name],
             capture_output=True, text=True,
@@ -131,14 +155,14 @@ class DockerSandbox:
 
         self.is_running = True
 
-        # Install tools if using base ubuntu image (skip if pre-built)
-        if image == "ubuntu:22.04":
+        # Install tools if using base Kali image (skip if pre-built ctf-sandbox:latest)
+        if image == "kalilinux/kali-rolling":
             self._install_tools()
 
         logger.info("✅ Sandbox Ready!")
 
     def _get_sandbox_image(self) -> str:
-        """Use pre-built image if available, otherwise fall back to ubuntu:22.04."""
+        """Use pre-built image if available, otherwise fall back to kalilinux/kali-rolling."""
         res = subprocess.run(
             ["docker", "images", "-q", SANDBOX_IMAGE],
             capture_output=True, text=True,
@@ -146,29 +170,80 @@ class DockerSandbox:
         if res.stdout.strip():
             logger.info(f"Using pre-built sandbox image: {SANDBOX_IMAGE}")
             return SANDBOX_IMAGE
-        logger.info("Pre-built image not found, using ubuntu:22.04 (slower startup)")
-        return "ubuntu:22.04"
+        logger.info("Pre-built image not found, using kalilinux/kali-rolling (first-time setup, one-time only)")
+        return "kalilinux/kali-rolling"
 
     def _install_tools(self):
-        """Install tools in a fresh ubuntu container. Slow but works without pre-build."""
-        logger.info("📦 Installing tools inside sandbox (this takes ~30s)...")
+        """Install tools on top of Kali — only what Kali doesn't ship by default.
+
+        Kali already has: python3, curl, wget, netcat, nmap, git, sqlmap, nikto,
+        gobuster, ffuf, hydra, john, hashcat, gdb, binutils, openssl, jq, ruby,
+        nodejs, php-cli, mysql-client, sqlite3, file, binwalk, exiftool, etc.
+
+        We only need to add: docker.io, pip packages, docker-compose v2, and
+        a handful of manual binaries. Result is committed as ctf-sandbox:latest
+        so this entire block runs exactly once.
+        """
+        logger.info("📦 Installing additional tools on Kali (one-time setup, ~3-5 min)...")
         setup_cmd = (
             "apt-get update -qq && "
             "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "
-            "curl wget netcat-traditional python3 python3-pip docker.io "
-            "nodejs npm 2>&1 | tail -5 && "
-            "curl -sL https://github.com/docker/compose/releases/download/v2.24.6/"
-            "docker-compose-linux-x86_64 -o /usr/local/bin/docker-compose && "
-            "chmod +x /usr/local/bin/docker-compose && "
+            "docker.io python3-pip default-jdk nodejs npm 2>&1 | tail -5 && "
+
+            # All Python packages the validator needs — no runtime installs required
+            "pip3 install -q --no-cache-dir "
+            "requests httpx aiohttp "
+            "pyjwt python-jose cryptography "
+            "pyyaml beautifulsoup4 lxml "
+            "sqlparse pymysql psycopg2-binary pymongo redis "
+            "msgpack cbor2 "
+            "pwntools impacket paramiko scapy "
+            "flask itsdangerous werkzeug "
+            "colorama rich "
+            "2>&1 | tail -3 && "
+
+            # npm globals
+            "npm install -g yarn jsonwebtoken node-serialize 2>&1 | tail -3 && "
+
+            # Docker Compose v2 — binary install, works without Docker's official apt repo
             "mkdir -p /usr/local/lib/docker/cli-plugins && "
-            "cp /usr/local/bin/docker-compose /usr/local/lib/docker/cli-plugins/docker-compose"
+            "curl -fsSL https://github.com/docker/compose/releases/download/v2.29.2/"
+            "docker-compose-linux-x86_64 -o /usr/local/lib/docker/cli-plugins/docker-compose && "
+            "chmod +x /usr/local/lib/docker/cli-plugins/docker-compose && "
+            "ln -sf /usr/local/lib/docker/cli-plugins/docker-compose /usr/local/bin/docker-compose && "
+
+            # ysoserial — Java deserialization payloads
+            "mkdir -p /opt/tools && "
+            "curl -fsSL https://github.com/frohoff/ysoserial/releases/latest/download/ysoserial-all.jar "
+            "-o /opt/tools/ysoserial.jar && "
+
+            # chisel — TCP tunneling for SSRF pivoting
+            "curl -fsSL https://github.com/jpillora/chisel/releases/latest/download/chisel_linux_amd64.gz "
+            "| gunzip > /usr/local/bin/chisel && chmod +x /usr/local/bin/chisel && "
+
+            # pwndbg — GDB enhancement for binary exploitation
+            "git clone --depth 1 https://github.com/pwndbg/pwndbg /opt/pwndbg 2>&1 | tail -3 && "
+            "cd /opt/pwndbg && ./setup.sh 2>&1 | tail -5"
         )
-        result = self.execute_bash(setup_cmd, timeout=180)
+        result = self.execute_bash(setup_cmd, timeout=600)
         if result.startswith("Error:"):
             logger.warning(f"Setup may have failed: {result[:200]}")
         else:
-            logger.info(f"💾 Saving sandbox image as {SANDBOX_IMAGE} for lightning-fast future runs...")
+            logger.info(f"💾 Saving sandbox image as {SANDBOX_IMAGE} — future runs will start instantly...")
             subprocess.run(["docker", "commit", self.container_name, SANDBOX_IMAGE], capture_output=True)
+
+    def _unpause_if_needed(self) -> bool:
+        """Unpause the sandbox container if Docker Desktop paused it (Resource Saver).
+        Returns True if the container was unpaused, False if it was already running."""
+        res = subprocess.run(
+            ["docker", "inspect", "--format", "{{.State.Paused}}", self.container_name],
+            capture_output=True, text=True,
+        )
+        if res.stdout.strip() == "true":
+            logger.warning(f"Sandbox {self.container_name} was paused (Docker Desktop Resource Saver) — unpausing...")
+            subprocess.run(["docker", "unpause", self.container_name], capture_output=True)
+            return True
+        return False
 
     def execute_bash(self, command: str, timeout: int = 120) -> str:
         """Run a bash command inside the sandbox container."""
@@ -184,6 +259,13 @@ class DockerSandbox:
             res = subprocess.run(
                 exec_cmd, capture_output=True, text=True, timeout=timeout,
             )
+
+            # Docker Desktop Resource Saver can pause idle containers — detect and retry once
+            if res.returncode != 0 and "is paused" in (res.stderr or ""):
+                self._unpause_if_needed()
+                res = subprocess.run(
+                    exec_cmd, capture_output=True, text=True, timeout=timeout,
+                )
 
             output = ""
             if res.stdout:
@@ -209,7 +291,7 @@ class DockerSandbox:
 
     def cleanup(self):
         """Kill and remove the sandbox container. Release the port."""
-        if self.is_running or self.container_name:
+        if self.container_name and (self.is_running or True):
             logger.info(f"🧹 Destroying Sandbox: {self.container_name}")
             subprocess.run(
                 ["docker", "rm", "-f", self.container_name],

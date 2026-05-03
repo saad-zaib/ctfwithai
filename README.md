@@ -1,31 +1,44 @@
 # CTFWithAI - Autonomous CTF Engine
 
-CTFWithAI is an autonomous agent that generates complete, playable Capture The Flag (CTF) security challenges on demand using a local LLM (Qwen3 30B via Ollama).
+CTFWithAI is an autonomous multi-agent system that generates complete, playable Capture The Flag (CTF) security challenges on demand.
 
 You send it a vulnerability type and a flag, and it researches, builds, deploys, and optionally validates a Dockerized vulnerable web application without human intervention.
 
-## Agent Architecture & Workflow
+## Agent Architecture & Workflow (VulnForge 2026)
 
 The architecture is built around a ReAct agent managed by an orchestrator. The orchestrator spins up an isolated Docker Sandbox and hands over the task to the agent.
 
 ```mermaid
 flowchart TD
-    User([User / API Request]) -->|vuln_type, flag, difficulty| Orch[Orchestrator]
-    Orch -->|1. Start Sandbox| Sandbox[(Docker Sandbox)]
-    Orch -->|2. Run Agent| Agent[ReAct Agent]
+    User([User / API Request]) --> Orch[Orchestrator]
+    Orch --> Sandbox[(Docker Sandbox)]
+    Orch --> Graph[LangGraph Pipeline]
 
-    subgraph Agent Loop
-    Agent -->|Phase 1| Research[RESEARCH: Web Search or Skill Blueprints]
-    Research -->|Phase 2| Build[BUILD: Write Code, Dockerfile, Configs]
-    Build -->|Phase 3| Deploy[DEPLOY: Build Image, Run, Test App]
-    Deploy -.->|Fix Errors?| Build
-    end
-
-    Agent -->|3. Validate| Validator[Lightweight Validator]
-    Validator -.->|Exploit Fails| Agent
-    Validator -->|Exploit Works| Reg[Register Lab]
-    Reg -->|4. Return Lab URL| User
+    Graph --> R[Researcher Agent]
+    R --> A[Architect Agent]
+    A --> C[Coder Agent]
+    C --> K[Critic Agent]
+    K -.->|issues| C
+    K --> D[DevOps Agent]
+    D -.->|deploy failure route| A
+    D --> V[Validator Agent]
+    V -.->|validation fail| A
+    V --> Reg[Register Lab]
+    Reg --> User
 ```
+
+## Model Routing Via `.env`
+
+Each agent model is independently configurable:
+
+- `MODEL_RESEARCHER`
+- `MODEL_ARCHITECT`
+- `MODEL_CODER`
+- `MODEL_CRITIC`
+- `MODEL_DEVOPS`
+- `MODEL_VALIDATOR`
+
+Default family is `GPT-5500 Codex` via `DEFAULT_AGENT_MODEL`.
 
 ## Generation Phases
 

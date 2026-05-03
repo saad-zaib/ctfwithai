@@ -27,6 +27,35 @@ else:
     LLM_MODEL = os.getenv("LLM_MODEL", os.getenv("QWEN_MODEL_NAME", "ollama_chat/qwen3:30b-a3b"))
     VALIDATOR_MODEL = os.getenv("VALIDATOR_MODEL", "")
 
+# New architecture defaults (2026 cutover):
+# Every agent model is independently routable from .env.
+# We allow friendly aliases (e.g., "GPT-5500 Codex") and resolve them to
+# provider-qualified model IDs for LiteLLM compatibility.
+DEFAULT_AGENT_MODEL = os.getenv("DEFAULT_AGENT_MODEL", "GPT-5500 Codex")
+
+
+def _resolve_agent_model(raw_model: str) -> str:
+    m = (raw_model or "").strip()
+    if not m:
+        return LLM_MODEL
+    # Provider-qualified models are passed through directly.
+    if "/" in m:
+        return m
+    alias = m.lower()
+    # Friendly alias mapping. Override target via env if needed.
+    if alias in {"gpt-5500 codex", "gpt5500 codex", "gpt_5500_codex"}:
+        return os.getenv("MODEL_ALIAS_GPT_5500_CODEX", LLM_MODEL)
+    # Unknown non-qualified model names fall back to current provider model.
+    return LLM_MODEL
+
+
+MODEL_RESEARCHER = _resolve_agent_model(os.getenv("MODEL_RESEARCHER", DEFAULT_AGENT_MODEL))
+MODEL_ARCHITECT = _resolve_agent_model(os.getenv("MODEL_ARCHITECT", DEFAULT_AGENT_MODEL))
+MODEL_CODER = _resolve_agent_model(os.getenv("MODEL_CODER", DEFAULT_AGENT_MODEL))
+MODEL_CRITIC = _resolve_agent_model(os.getenv("MODEL_CRITIC", DEFAULT_AGENT_MODEL))
+MODEL_DEVOPS = _resolve_agent_model(os.getenv("MODEL_DEVOPS", DEFAULT_AGENT_MODEL))
+MODEL_VALIDATOR = _resolve_agent_model(os.getenv("MODEL_VALIDATOR", VALIDATOR_MODEL or DEFAULT_AGENT_MODEL))
+
 LLM_API_BASE = os.getenv(
     "LLM_API_BASE",
     os.getenv("QWEN_BASE_URL", "http://localhost:11434"),
@@ -36,6 +65,19 @@ LLM_API_KEY  = os.getenv("LLM_API_KEY", os.getenv("OPENAI_API_KEY", ""))
 LLM_TIMEOUT  = int(os.getenv("LLM_TIMEOUT", os.getenv("QWEN_TIMEOUT", "300")))
 LLM_TEMPERATURE = float(os.getenv("LLM_TEMPERATURE", "0.3"))
 LLM_MAX_TOKENS  = int(os.getenv("LLM_MAX_TOKENS", "16384" if (USE_AZURE or USE_AWS) else "8192"))
+
+# Per-agent runtime settings
+RESEARCHER_MAX_ITERATIONS = int(os.getenv("RESEARCHER_MAX_ITERATIONS", "6"))
+ARCHITECT_MAX_TOKENS = int(os.getenv("ARCHITECT_MAX_TOKENS", "4000"))
+CODER_MAX_ITERATIONS = int(os.getenv("CODER_MAX_ITERATIONS", "20"))
+CRITIC_MAX_ITERATIONS = int(os.getenv("CRITIC_MAX_ITERATIONS", "6"))
+CRITIC_MAX_FAIL_STREAK = int(os.getenv("CRITIC_MAX_FAIL_STREAK", "3"))
+CRITIC_MAX_TOTAL_FAILURES = int(os.getenv("CRITIC_MAX_TOTAL_FAILURES", "12"))
+DEVOPS_MAX_ITERATIONS = int(os.getenv("DEVOPS_MAX_ITERATIONS", "12"))
+VALIDATOR_MAX_ITERATIONS = int(os.getenv("VALIDATOR_MAX_ITERATIONS", "30"))
+VALIDATION_MAX_ATTEMPTS = int(os.getenv("VALIDATION_MAX_ATTEMPTS", "2"))
+
+PIPELINE_MAX_ROUTING_STEPS = int(os.getenv("PIPELINE_MAX_ROUTING_STEPS", "60"))
 
 # ─────────────────────────────────────────────
 # CONTEXT WINDOW (auto-scales with provider)

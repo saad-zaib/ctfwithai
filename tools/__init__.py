@@ -1,5 +1,5 @@
-"""
-tools/__init__.py — Central tool registry and dispatcher.
+﻿"""
+tools/__init__.py â€” Central tool registry and dispatcher.
 """
 
 import inspect
@@ -18,7 +18,7 @@ from tools.docker_tools import (
     docker_logs, docker_exec, docker_inspect,
 )
 from tools.network import (
-    http_request, wait_for_service, check_connectivity,
+    http_request, wait_for_service, check_connectivity, scan_ports,
 )
 from tools.database import (
     mongo_query, check_db_connection,
@@ -36,7 +36,7 @@ from tools.reporting import (
     save_lab_metadata, mark_lab_complete,
 )
 
-# ── Registry: name → function ───────────────────────────────────────────────
+# â”€â”€ Registry: name â†’ function â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 TOOL_REGISTRY: dict[str, Callable] = {
     # Filesystem
     "read_file":        read_file,
@@ -59,6 +59,7 @@ TOOL_REGISTRY: dict[str, Callable] = {
     "http_request":       http_request,
     "wait_for_service":   wait_for_service,
     "check_connectivity": check_connectivity,
+    "scan_ports":         scan_ports,
 
     # Database
     "mongo_query":        mongo_query,
@@ -89,6 +90,62 @@ TOOL_REGISTRY: dict[str, Callable] = {
 }
 
 ALL_TOOLS = list(TOOL_REGISTRY.keys())
+
+
+def _annotation_to_json_type(annotation) -> tuple[str, str]:
+    """Map Python annotations to JSON schema type + fallback description."""
+    if annotation in (int,):
+        return "integer", "integer"
+    if annotation in (float,):
+        return "number", "number"
+    if annotation in (bool,):
+        return "boolean", "boolean"
+    if annotation in (dict,):
+        return "object", "object"
+    if annotation in (list, tuple, set):
+        return "array", "array"
+    return "string", "string"
+
+
+def get_tool_schemas(tool_names: list[str] | None = None) -> list[dict]:
+    """
+    Build OpenAI/LiteLLM-compatible tool schemas from TOOL_REGISTRY.
+    """
+    schemas: list[dict] = []
+    selected = tool_names or ALL_TOOLS
+    for name in selected:
+        fn = TOOL_REGISTRY.get(name)
+        if not fn:
+            continue
+        sig = inspect.signature(fn)
+        properties = {}
+        required = []
+        for pname, param in sig.parameters.items():
+            if pname in ("sandbox",):
+                continue
+            json_type, _ = _annotation_to_json_type(param.annotation)
+            properties[pname] = {
+                "type": json_type,
+                "description": f"Parameter '{pname}' for tool '{name}'.",
+            }
+            if param.default is inspect.Parameter.empty:
+                required.append(pname)
+
+        description = (fn.__doc__ or "").strip().split("\n")[0] or f"Tool: {name}"
+        schemas.append({
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": description,
+                "parameters": {
+                    "type": "object",
+                    "properties": properties,
+                    "required": required,
+                    "additionalProperties": False,
+                },
+            },
+        })
+    return schemas
 
 
 def get_tool_descriptions() -> str:
@@ -134,11 +191,11 @@ def get_tool_descriptions() -> str:
             except (ValueError, TypeError):
                 sig_str = "(...)"
 
-            lines.append(f"  {name}{sig_str} — {doc}")
+            lines.append(f"  {name}{sig_str} â€” {doc}")
 
     lines.append(
         "\n[Special]\n"
-        "  DONE(summary: str) — Declare lab complete after service is confirmed running"
+        "  DONE(summary: str) â€” Declare lab complete after service is confirmed running"
     )
     return "\n".join(lines)
 
@@ -190,13 +247,13 @@ def _fallback_extract_write_args(raw_args: str) -> dict:
     complex HTML/CSS content with broken quote escaping.
     """
     result = {}
-    # 1. Extract path — always a short, simple filename string
+    # 1. Extract path â€” always a short, simple filename string
     path_m = re.search(r'"[Pp]ath"\s*:\s*"([^"]*)"', raw_args)
     if not path_m:
         return {}
     result["path"] = path_m.group(1)
 
-    # 2. Extract content — everything after "content": " to end of args
+    # 2. Extract content â€” everything after "content": " to end of args
     content_m = re.search(r'"[Cc]ontent"\s*:\s*"', raw_args)
     if not content_m:
         return {}
@@ -230,12 +287,12 @@ _TOOL_PARAM_NAMES: dict[str, list[str]] = {
     "read_file":        ["path"],
     "delete_file":      ["path"],
     "append_file":      ["path", "content"],
-    "patch_file":       ["path", "old_text", "new_text"],
+    "patch_file":       ["path", "find", "replace"],
     "docker_up":        ["compose_file"],
     "docker_down":      ["compose_file"],
     "docker_build":     ["compose_file"],
     "docker_logs":      ["service", "lines"],
-    "docker_exec":      ["container", "command"],
+    "docker_exec":      ["container", "cmd"],
     "http_request":     ["url", "method", "payload", "headers"],
     "wait_for_service": ["url", "timeout"],
     "npm_install":      ["packages"],
@@ -459,7 +516,7 @@ def parse_tool_call(text: str) -> tuple[str | None, dict]:
 
 def parse_all_tool_calls(text: str) -> list[tuple[str, dict]]:
     """Extract ALL tool calls from a response that contains multiple <tool> blocks."""
-    # ── Strip <think> blocks first so we don't pick up example calls ──
+    # â”€â”€ Strip <think> blocks first so we don't pick up example calls â”€â”€
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
 
     results = []
@@ -534,8 +591,20 @@ def execute_tool(tool_name: str, args: dict, sandbox=None) -> str:
             args = {**args, "sandbox": sandbox}
 
     valid_params  = set(inspect.signature(fn).parameters.keys())
-    # Normalize arg key casing (e.g. Path→path, Content→content)
+    # Normalize arg key casing (e.g. Pathâ†’path, Contentâ†’content)
     normalized_args = {k.lower(): v for k, v in args.items()}
+    # MCP-style compatibility aliases for common argument drift.
+    if tool_name == "patch_file":
+        if "old_text" in normalized_args and "find" not in normalized_args:
+            normalized_args["find"] = normalized_args["old_text"]
+        if "new_text" in normalized_args and "replace" not in normalized_args:
+            normalized_args["replace"] = normalized_args["new_text"]
+    if tool_name == "docker_exec":
+        if "command" in normalized_args and "cmd" not in normalized_args:
+            normalized_args["cmd"] = normalized_args["command"]
+    if tool_name == "docker_logs":
+        if "lines" in normalized_args and "tail" not in normalized_args:
+            normalized_args["tail"] = normalized_args["lines"]
     filtered_args = {k: v for k, v in normalized_args.items() if k in valid_params}
     dropped       = set(normalized_args.keys()) - set(filtered_args.keys())
     if dropped:
@@ -577,11 +646,23 @@ def truncate_output(tool_name: str, output: str) -> str:
         "mongo_query":    800,
     }
 
-    is_error = output.lstrip().upper().startswith("ERROR")
+    is_error = bool(
+        re.search(r"^\s*ERROR\b", output, re.IGNORECASE)
+        or re.search(r"^\s*TIMEOUT\b", output, re.IGNORECASE)
+        or re.search(r"^\s*\[[^\]]*\bFAILED\b[^\]]*\]", output, re.IGNORECASE)
+        or re.search(r"^\s*VALIDATION_FAIL\b", output, re.IGNORECASE)
+        or re.search(r"^\s*DEPLOY_FAIL\b", output, re.IGNORECASE)
+    )
     if is_error:
-        # Smart truncation: keep start + end + error lines from middle
-        from workspace_intelligence import smart_truncate
-        return smart_truncate(output, max_chars=ERROR_LIMIT)
+        # Smart truncation: keep start + end for error context
+        if len(output) > ERROR_LIMIT:
+            half = ERROR_LIMIT // 2
+            return (
+                output[:half]
+                + f"\n...[truncated {len(output) - ERROR_LIMIT} chars]...\n"
+                + output[-half:]
+            )
+        return output
 
     limit = limits.get(tool_name, 600)
     if len(output) > limit:
@@ -592,3 +673,4 @@ def truncate_output(tool_name: str, output: str) -> str:
             + output[-half:]
         )
     return output
+

@@ -1,9 +1,0 @@
-services:
-  web:
-    build: .
-    ports:
-      - "3002:3000"
-    deploy:
-      resources:
-        limits:
-          memory: 512M

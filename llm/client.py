@@ -15,7 +15,7 @@ import re
 import sys
 import time
 from collections.abc import Mapping
-from typing import Optional
+from typing import Optional, Any
 import os
 import httpx
 from pathlib import Path
@@ -39,6 +39,33 @@ from config import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+class LLMCooldownError(RuntimeError):
+    """Raised when upstream provider is rate-limited and likely in cooldown."""
+
+
+def _disable_broken_localhost_proxy() -> None:
+    """
+    Neutralize known-broken proxy envs like http://127.0.0.1:9 that cause
+    all outbound model calls to fail with connection-refused.
+    """
+    proxy_keys = [
+        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+        "http_proxy", "https_proxy", "all_proxy",
+    ]
+    bad_markers = ("127.0.0.1:9", "localhost:9")
+    removed = []
+    for key in proxy_keys:
+        val = os.getenv(key, "")
+        if val and any(m in val for m in bad_markers):
+            os.environ.pop(key, None)
+            removed.append(key)
+    if removed:
+        logger.warning(
+            "Detected broken localhost proxy env (%s). Ignoring it for LLM traffic.",
+            ", ".join(removed),
+        )
 
 
 # ── Request Stats Tracking ────────────────────────────────────────────────────
@@ -67,6 +94,9 @@ class RequestStats:
 
 
 _stats = RequestStats()
+
+# Apply once at module load so all provider probes/calls are protected.
+_disable_broken_localhost_proxy()
 
 # Per-response usage events for Builder/Validation AI tracking.
 _usage_events: list[dict] = []
@@ -184,6 +214,19 @@ def _extract_usage_tokens(resp) -> tuple[int, int]:
     return input_tokens, output_tokens
 
 
+def _is_rate_limited_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    keywords = (
+        "too many requests",
+        "ratelimit",
+        "rate limit",
+        "429",
+        "throttl",
+        "capacity",
+    )
+    return any(k in msg for k in keywords)
+
+
 # ── Provider Detection ────────────────────────────────────────────────────────
 
 def _is_ollama(model: str = "") -> bool:
@@ -197,6 +240,17 @@ def _is_bedrock(model: str = "") -> bool:
 
 def _is_azure(model: str = "") -> bool:
     return (model or LLM_MODEL).lower().startswith("azure/")
+
+
+def _normalize_temperature_for_model(model_name: str, temperature: float) -> float:
+    """
+    Normalize temperature for provider/model quirks.
+    GPT-5 family currently expects temperature=1 in many tool-calling paths.
+    """
+    m = (model_name or "").lower()
+    if "gpt-5" in m:
+        return 1.0
+    return temperature
 
 
 def _ollama_model_name() -> str:
@@ -278,6 +332,10 @@ def _probe_bedrock() -> bool:
         logger.info(f"✅ LLM ready (Bedrock): {LLM_MODEL} in {AWS_REGION_NAME}")
         return True
     except Exception as e:
+        msg = str(e).lower()
+        if "too many requests" in msg or "ratelimit" in msg or "rate limit" in msg:
+            logger.warning(f"Bedrock probe rate-limited but reachable: {e}")
+            return True
         logger.warning(f"Bedrock probe failed: {e}")
         return False
 
@@ -296,6 +354,10 @@ def _probe_azure() -> bool:
         logger.info(f"✅ LLM ready (Azure Foundry): {LLM_MODEL}")
         return True
     except Exception as e:
+        msg = str(e).lower()
+        if "too many requests" in msg or "ratelimit" in msg or "rate limit" in msg:
+            logger.warning(f"Azure probe rate-limited but reachable: {e}")
+            return True
         logger.warning(f"Azure probe failed: {e}")
         return False
 
@@ -314,6 +376,10 @@ def _probe_cloud() -> bool:
         logger.info(f"✅ LLM ready: {LLM_MODEL}")
         return True
     except Exception as e:
+        msg = str(e).lower()
+        if "too many requests" in msg or "ratelimit" in msg or "rate limit" in msg:
+            logger.warning(f"Cloud probe rate-limited but reachable: {e}")
+            return True
         logger.warning(f"LLM probe failed: {e}")
         return False
 
@@ -545,10 +611,11 @@ def _call_azure(
 
     logger.info(f"Azure Foundry request: model={use_model}, msgs={len(messages)}")
 
+    safe_temperature = _normalize_temperature_for_model(use_model, temperature)
     kwargs = {
         "model": use_model,
         "messages": messages,
-        "temperature": temperature,
+        "temperature": safe_temperature,
         "max_tokens": max_tokens,
         "timeout": LLM_TIMEOUT,
     }
@@ -594,10 +661,11 @@ def _call_cloud(
     """Call cloud providers via LiteLLM."""
     from litellm import completion
 
+    safe_temperature = _normalize_temperature_for_model(LLM_MODEL, temperature)
     kwargs = {
         "model": LLM_MODEL,
         "messages": messages,
-        "temperature": temperature,
+        "temperature": safe_temperature,
         "max_tokens": max_tokens,
         "timeout": LLM_TIMEOUT,
     }
@@ -715,8 +783,126 @@ def call_llm(
             else:
                 logger.error(f"LLM call failed after {max_retries + 1} attempts: {e}")
 
+    if last_error and _is_rate_limited_error(last_error):
+        raise LLMCooldownError(
+            f"LLM cooldown required after repeated rate-limit responses: {last_error}"
+        )
+
     raise RuntimeError(
         f"LLM request failed after {max_retries + 1} attempts: "
+        f"{type(last_error).__name__}: {last_error}"
+    )
+
+
+def call_llm_with_tools(
+    *,
+    system_prompt: str,
+    conversation: list[dict],
+    tools: list[dict],
+    tool_choice: str | dict = "auto",
+    temperature: float = LLM_TEMPERATURE,
+    max_tokens: int = LLM_MAX_TOKENS,
+    model_override: Optional[str] = None,
+    agent_label: str = "unknown",
+) -> dict[str, Any]:
+    """
+    Native function-calling wrapper for LiteLLM.
+
+    Returns:
+      {
+        "content": str,
+        "tool_calls": [{"id": str, "name": str, "arguments": dict}],
+        "raw": response_object,
+      }
+    """
+    import litellm
+    from litellm import completion
+
+    effective_model = model_override or LLM_MODEL
+    messages = [{"role": "system", "content": system_prompt}] + list(conversation)
+
+    litellm.drop_params = True
+    safe_temperature = _normalize_temperature_for_model(effective_model, temperature)
+
+    kwargs: dict[str, Any] = {
+        "model": effective_model,
+        "messages": messages,
+        "tools": tools,
+        "tool_choice": tool_choice,
+        "temperature": safe_temperature,
+        "max_tokens": max_tokens,
+        "timeout": LLM_TIMEOUT,
+    }
+
+    # Keep provider-specific env bridges
+    if _is_azure(effective_model):
+        _ensure_azure_env()
+        # IMPORTANT: do not pass generic LLM_API_BASE for Azure calls.
+        # LiteLLM should use AZURE_API_BASE/AZURE_API_KEY from env.
+    elif _is_bedrock(effective_model):
+        _ensure_aws_env()
+        # IMPORTANT: Bedrock uses boto credential chain; no generic api_base/api_key.
+    else:
+        # Generic cloud providers (OpenAI-compatible, etc.)
+        if LLM_API_BASE:
+            kwargs["api_base"] = LLM_API_BASE
+        if LLM_API_KEY:
+            kwargs["api_key"] = LLM_API_KEY
+
+    max_retries = 3
+    last_error = None
+    for attempt in range(max_retries + 1):
+        try:
+            resp = completion(**kwargs)
+            in_tok, out_tok = _extract_usage_tokens(resp)
+            _record_usage_event(
+                agent_label=agent_label,
+                model_name=effective_model,
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+            )
+
+            msg = resp.choices[0].message
+            raw_calls = getattr(msg, "tool_calls", None) or []
+            parsed_calls = []
+            for tc in raw_calls:
+                fn = getattr(tc, "function", None)
+                if fn is None:
+                    continue
+                raw_args = getattr(fn, "arguments", "{}") or "{}"
+                try:
+                    args = json.loads(raw_args) if isinstance(raw_args, str) else (raw_args or {})
+                except Exception:
+                    args = {}
+                parsed_calls.append({
+                    "id": getattr(tc, "id", ""),
+                    "name": getattr(fn, "name", ""),
+                    "arguments": args,
+                })
+
+            content = getattr(msg, "content", "") or ""
+            content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
+            return {"content": content, "tool_calls": parsed_calls, "raw": resp}
+        except Exception as e:
+            last_error = e
+            _stats.total_errors += 1
+            if attempt < max_retries:
+                wait = min(10, 2 ** (attempt + 1))
+                logger.warning(
+                    f"LLM tool call failed (attempt {attempt + 1}/{max_retries + 1}): "
+                    f"{type(e).__name__}: {e}. Retrying in {wait}s..."
+                )
+                time.sleep(wait)
+            else:
+                logger.error(f"LLM tool call failed after {max_retries + 1} attempts: {e}")
+
+    if last_error and _is_rate_limited_error(last_error):
+        raise LLMCooldownError(
+            f"LLM tool cooldown required after repeated rate-limit responses: {last_error}"
+        )
+
+    raise RuntimeError(
+        f"LLM tool request failed after {max_retries + 1} attempts: "
         f"{type(last_error).__name__}: {last_error}"
     )
 
@@ -822,6 +1008,7 @@ def call_llm_for_json(
     user_prompt: str,
     temperature: float = 0.1,
     agent_label: str = "unknown",
+    model_override: Optional[str] = None,
 ) -> dict:
     """
     Call LLM and parse the response as JSON.
@@ -831,6 +1018,7 @@ def call_llm_for_json(
         system_prompt, user_prompt,
         json_mode=True, temperature=temperature,
         agent_label=agent_label,
+        model_override=model_override,
     )
 
     def _clean_and_parse(text: str) -> dict:
@@ -861,5 +1049,6 @@ def call_llm_for_json(
             system_prompt, correction,
             json_mode=True, temperature=0.0,
             agent_label=agent_label,
+            model_override=model_override,
         )
         return _clean_and_parse(raw2)

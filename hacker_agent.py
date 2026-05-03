@@ -40,9 +40,8 @@ MAX_EXPLOIT_ATTEMPTS = 12
 
 # ── Validation Strategy ─────────────────────────────────────────────────────
 # Strategy is derived dynamically from context keywords in _classify_validation_strategy().
-#   standard  – default HackerAgent loop (works for sqli, xss, cmdi, ssrf, etc.)
-#   guided    – loop + category-specific exploitation hints
-#   auto_pass – sanity check only (version-based CVEs, validator can't PoC)
+#   standard  - default HackerAgent loop (works for sqli, xss, cmdi, ssrf, etc.)
+#   guided    - loop + category-specific exploitation hints
 
 # Category-specific exploitation hints with concrete exploit templates
 GUIDED_HINTS = {
@@ -197,15 +196,10 @@ def _classify_validation_strategy(spec: dict) -> str:
     """Determine the best validation strategy for this lab.
 
     Derives strategy from context keywords instead of vuln_type mapping.
-    Returns one of: 'standard', 'guided', 'auto_pass'.
+    Returns one of: 'standard', 'guided'.
     """
     context = spec.get("context", {})
     if isinstance(context, dict):
-        # Version-based vulnerabilities get auto_pass
-        if context.get("vuln_nature") == "version_based":
-            logger.info("[Hacker Agent] Auto-pass triggered: vuln_nature='version_based'")
-            return "auto_pass"
-
         # Check for guided categories via keyword matching
         category = (context.get("vuln_category", "") or "").lower()
         summary = (context.get("vuln_summary", "") or "").lower()
@@ -1372,82 +1366,6 @@ class HackerAgent:
 
 # ── Public API (drop-in replacement for strix_validator.run_validation) ──────
 
-def _run_auto_pass(spec: dict, workspace_dir: str, service_url: str) -> dict:
-    """
-    AUTO_PASS path: skip LLM validation entirely.
-    Only runs the unintended-exposure sanity check + a service health check.
-    Used for CVE/version-based vulns where the validator can't synthesize PoCs.
-    """
-    import requests as req
-
-    start = time.time()
-    flag = spec.get("flag", "")
-    lab_id = spec.get("lab_id", "unknown")
-
-    logger.info(f"[Hacker Agent] 🟢 AUTO_PASS strategy for lab {lab_id}")
-    logger.info(f"[Hacker Agent]   Skipping LLM validation (CVE/version-based challenge)")
-
-    # 1. Sanity check: make sure the flag isn't trivially exposed
-    try:
-        validator = HackerAgent(spec, workspace_dir, service_url)
-        exposure = validator._check_unintended_exposure()
-        validator.debug_logger.close()
-        if exposure:
-            logger.warning(f"[Hacker Agent] ❌ AUTO_PASS blocked — unintended exposure: {exposure}")
-            return {
-                "validated": False,
-                "found_flag": True,
-                "vuln_confirmed": False,
-                "vuln_count": 0,
-                "elapsed": round(time.time() - start, 2),
-                "details": f"AUTO_PASS blocked: unintended flag exposure — {exposure}",
-                "log_path": str(validator.log_path),
-                "validation_status": "failed",
-            }
-    except Exception as e:
-        logger.warning(f"[Hacker Agent] Sanity check error (non-blocking): {e}")
-
-    # 2. Health check: is the service alive?
-    service_alive = False
-    try:
-        resp = req.get(service_url, timeout=10)
-        service_alive = resp.status_code < 500
-        logger.info(f"[Hacker Agent] Health check: HTTP {resp.status_code} ({'alive' if service_alive else 'down'})")
-    except Exception as e:
-        logger.warning(f"[Hacker Agent] Health check failed: {e}")
-
-    if not service_alive:
-        logger.warning(f"[Hacker Agent] ❌ AUTO_PASS blocked — service not responding")
-        return {
-            "validated": False,
-            "found_flag": False,
-            "vuln_confirmed": False,
-            "vuln_count": 0,
-            "elapsed": round(time.time() - start, 2),
-            "details": "AUTO_PASS blocked: service not responding",
-            "log_path": "",
-            "validation_status": "failed",
-        }
-
-    # All checks passed — auto-approve
-    elapsed = round(time.time() - start, 2)
-    logger.info(f"[Hacker Agent] ✅ AUTO_PASS approved in {elapsed}s (sanity OK, service alive)")
-    return {
-        "validated": True,
-        "found_flag": False,
-        "vuln_confirmed": True,
-        "vuln_count": 1,
-        "elapsed": elapsed,
-        "details": (
-            "Auto-passed: CVE/version-based challenge. "
-            "Sanity check passed (no unintended flag exposure). "
-            "Service is alive and responding."
-        ),
-        "log_path": "",
-        "validation_status": "auto_passed",
-    }
-
-
 def run_validation(spec: dict, workspace_dir: str, service_url: str, sandbox=None) -> dict:
     """
     Top-level function called from orchestrator.py.
@@ -1472,9 +1390,6 @@ def run_validation(spec: dict, workspace_dir: str, service_url: str, sandbox=Non
     strategy = _classify_validation_strategy(spec)
     logger.info(f"[Hacker Agent] Validation strategy: {strategy.upper()} "
                 f"(vuln_type={spec.get('vuln_type', 'None')})")
-
-    if strategy == "auto_pass":
-        return _run_auto_pass(spec, workspace_dir, service_url)
 
     try:
         validator = HackerAgent(spec, workspace_dir, service_url, sandbox)

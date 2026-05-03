@@ -21,6 +21,9 @@ _client: docker_sdk.DockerClient | None = None
 # Workspace — mirrors filesystem.py; set via set_workspace() in agent init
 _WORKSPACE: Path = Path("/tmp/ctf_workspace")
 
+# Flag — injected into compose env so every lab container gets the real flag
+_FLAG: str = ""
+
 
 def set_workspace(path: str):
     """Called by the agent to set the active lab workspace directory."""
@@ -28,10 +31,28 @@ def set_workspace(path: str):
     _WORKSPACE = Path(path)
 
 
+def set_flag(flag: str):
+    """Called by orchestrator to inject the real flag into compose environment."""
+    global _FLAG
+    _FLAG = flag
+
+
 def _resolve(path: str) -> Path:
     """Resolve a relative path against the lab workspace."""
     p = Path(path)
     if not p.is_absolute():
+        ws_parts = list(_WORKSPACE.parts)
+        p_parts = list(p.parts)
+        max_n = min(len(ws_parts), len(p_parts))
+        strip_n = 0
+        for n in range(max_n, 0, -1):
+            left = tuple(part.lower() for part in p_parts[:n])
+            right = tuple(part.lower() for part in ws_parts[-n:])
+            if left == right:
+                strip_n = n
+                break
+        if strip_n:
+            p = Path(*p_parts[strip_n:]) if len(p_parts) > strip_n else Path(".")
         p = _WORKSPACE / p
     return p.resolve()
 
@@ -179,6 +200,8 @@ def _run_compose(cmd: list[str], cwd: str, lab_id_hint: str = "") -> str:
     import os
     env = os.environ.copy()
     env["BUILDKIT_PROGRESS"] = "plain"
+    if _FLAG:
+        env["FLAG"] = _FLAG
 
     is_up_cmd = "up" in cmd
 
@@ -188,10 +211,13 @@ def _run_compose(cmd: list[str], cwd: str, lab_id_hint: str = "") -> str:
             if binary == ["docker", "compose"]:
                 current_cmd = ["--progress=plain"] + current_cmd
 
+            # Use a longer timeout for 'up' — first run must pull images from Docker Hub
+            compose_timeout = 400 if "up" in cmd else 120
             result = subprocess.run(
                 binary + current_cmd,
                 cwd=str(resolved_cwd),
-                capture_output=True, text=True, timeout=120,
+                capture_output=True, text=True, timeout=compose_timeout,
+                encoding="utf-8", errors="replace",
                 env=env
             )
             if result.returncode != 0 and "unknown command" in result.stderr:
@@ -250,13 +276,13 @@ def docker_build(context_path: str = ".") -> str:
         extracted = _extract_build_errors(all_log_lines) if all_log_lines else str(e)
 
         return (
-            f"[docker_build FAILED]\n"
+            f"ERROR: [docker_build FAILED]\n"
             f"Root cause:\n{extracted}\n\n"
             f"Fix the file causing this error, then re-run docker_build."
         )
 
     except Exception as e:
-        return f"[docker_build FAILED] Unexpected error: {type(e).__name__}: {e}"
+        return f"ERROR: [docker_build FAILED] Unexpected error: {type(e).__name__}: {e}"
 
 
 def docker_up(compose_file: str = ".", lab_id: str = "") -> str:

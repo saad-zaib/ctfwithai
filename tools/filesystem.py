@@ -26,6 +26,20 @@ def _resolve(path: str) -> Path:
     """Resolve a relative or absolute path safely within the workspace."""
     p = Path(path)
     if not p.is_absolute():
+        ws_parts = list(_WORKSPACE.parts)
+        p_parts = list(p.parts)
+        # Avoid duplicating workspace prefix when tool args already include
+        # all or part of the workspace path (commonly workspace/lab_x/...).
+        max_n = min(len(ws_parts), len(p_parts))
+        strip_n = 0
+        for n in range(max_n, 0, -1):
+            left = tuple(part.lower() for part in p_parts[:n])
+            right = tuple(part.lower() for part in ws_parts[-n:])
+            if left == right:
+                strip_n = n
+                break
+        if strip_n:
+            p = Path(*p_parts[strip_n:]) if len(p_parts) > strip_n else Path(".")
         p = _WORKSPACE / p
     return p
 

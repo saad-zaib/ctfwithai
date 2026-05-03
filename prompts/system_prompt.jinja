@@ -337,6 +337,7 @@ EXECUTION STRATEGY:
      JavaScript/Node.js:
        - Express: No scaffolding needed. Write app.js directly.
        - Next.js: `RUN npx -y create-next-app@{version} . --use-npm --app --no-tailwind --no-eslint`
+         If you manually create `app/page.*`, you MUST also create `app/layout.*` root layout.
        - React: `RUN npm config set legacy-peer-deps true && npx -y create-react-app .`
        - Vue.js: `RUN npm create vue@latest . -- --default`
        - Nuxt.js: `RUN npx -y nuxi@latest init . --no-install && npm install`
@@ -473,6 +474,7 @@ GENERALIST RULES:
 - Build a REALISTIC exploitable application; the vulnerability must be exploitable, not theoretical
 - If `condensed_context` is provided, use it as your PRIMARY build guide — it contains
   distilled instructions for what to install, how to set it up, and how exploitation works
+- If `setup_instructions` is provided in the context JSON, it is a MANDATORY step-by-step technical guide for implementing the exact exploit sinks and required configuration. You MUST follow it strictly to ensure the vulnerability is generated properly. Do not substitute with a generic template.
 - challenge_design is ADVISORY only. Decide your own file structure based on framework
   requirements. If using scaffolding (Next.js, etc.), let the scaffold generate the structure.
 - If dependency versions are specified, use those EXACT versions — do not upgrade or change them

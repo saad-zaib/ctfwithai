@@ -48,6 +48,19 @@ WARN_AT_97_PCT = True
 RECENT_FULL       = CONTEXT_RECENT_FULL  # 40 (frontier) / 15 (local)
 MAX_IDENTICAL_ERRORS = 3  # Circuit breaker: abort if same error repeats this many times
 
+_TOOL_ERROR_PATTERNS = (
+    re.compile(r"^\s*ERROR\b", re.IGNORECASE),
+    re.compile(r"^\s*TIMEOUT\b", re.IGNORECASE),
+    re.compile(r"^\s*\[[^\]]*\bFAILED\b[^\]]*\]", re.IGNORECASE),
+    re.compile(r"^\s*VALIDATION_FAIL\b", re.IGNORECASE),
+    re.compile(r"^\s*DEPLOY_FAIL\b", re.IGNORECASE),
+)
+
+
+def _is_tool_error(output: str) -> bool:
+    text = str(output or "")
+    return any(pattern.search(text) for pattern in _TOOL_ERROR_PATTERNS)
+
 # ── Agent Phase Tracking ────────────────────────────────────────────────────────
 
 class AgentPhase:
@@ -769,7 +782,7 @@ class ReActAgent:
                     _xref_advisory = ""
 
                 # ── Post-write intelligence (Components 3 & 4) ────────────
-                if tool_name in ("write_file", "patch_file") and not output.startswith("ERROR"):
+                if tool_name in ("write_file", "patch_file") and not _is_tool_error(output):
                     write_notices = self.intelligence.after_write_file(
                         args.get("path", "")
                     )
@@ -777,7 +790,7 @@ class ReActAgent:
                         output += f"\n\n{write_notices}"
 
                 # ── Error enrichment (Component 6) + failure tracking (5) ─
-                is_error = output.startswith("ERROR")
+                is_error = _is_tool_error(output)
                 if is_error:
                     # Enrich with workspace context + failure pattern guidance
                     output = self.intelligence.after_tool_error(
@@ -894,7 +907,7 @@ class ReActAgent:
                 _chat_log(f"[TOOL] {tool_name}({str(args)[:200]}) → {output[:500]}")
 
                 # ── Post-tool guidance ────────────────────────────────────────
-                if tool_name == "docker_up" and not output.lstrip().upper().startswith("ERROR"):
+                if tool_name == "docker_up" and not _is_tool_error(output):
                     messages.append({
                         "role": "user",
                         "content": (
@@ -1124,7 +1137,7 @@ class ReActAgent:
 
     def _update_checkpoint(self, tool_name: str, args: dict, output: str):
         """Update the milestone checkpoint from tool results."""
-        is_error = output.lstrip().upper().startswith("ERROR")
+        is_error = _is_tool_error(output)
 
         if tool_name in ("write_file", "patch_file"):
             path    = args.get("path", args.get("file_path", ""))
