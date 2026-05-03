@@ -39,6 +39,7 @@ _TOOL_ERROR_PATTERNS = (
     re.compile(r"^\s*\[[^\]]*\bFAILED\b[^\]]*\]", re.IGNORECASE),
     re.compile(r"^\s*VALIDATION_FAIL\b", re.IGNORECASE),
     re.compile(r"^\s*DEPLOY_FAIL\b", re.IGNORECASE),
+    re.compile(r'^\s*\{"ok"\s*:\s*false', re.IGNORECASE),
 )
 
 
@@ -198,14 +199,14 @@ def manage_context(conversation: list[dict], max_recent: int = 15) -> list[dict]
 # â”€â”€ ETag Deduplication â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 class ETagTracker:
-    """Detects identical HTTP responses across iterations to avoid wasting tokens."""
+    """Detects identical responses across iterations to avoid wasting tokens."""
 
     def __init__(self):
-        self._seen: dict[str, int] = {}  # hash â†’ count
+        self._seen: dict[str, int] = {}  # hash -> count
 
     def check(self, tool_name: str, output: str) -> str | None:
-        """Returns a warning if this exact response was seen before."""
-        if tool_name != "http_request":
+        """Returns a pivot warning if this exact response was seen before."""
+        if tool_name not in ("http_request", "run_bash"):
             return None
 
         h = hashlib.md5(output.encode(), usedforsecurity=False).hexdigest()[:12]
@@ -213,12 +214,12 @@ class ETagTracker:
 
         if self._seen[h] >= 2:
             return (
-                f"âš ï¸ DUPLICATE RESPONSE: You received this exact same response "
-                f"{self._seen[h]} times. Change your request (different URL, "
-                f"method, payload, or headers) instead of retrying the same thing."
+                f"[SYSTEM] You have received the same response {self._seen[h]} times in a row. "
+                f"This approach is not working. Do NOT retry it. "
+                f"You must pivot to a fundamentally different exploit technique - "
+                f"different payload structure, different attack vector, or deeper code analysis first."
             )
         return None
-
 
 # â”€â”€ Debug Session Logger â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 

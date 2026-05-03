@@ -1,0 +1,8 @@
+{
+  "hints": [
+    "Map the application routes and identify where user input influences server behavior related to web.",
+    "Focus on one suspicious endpoint/parameter family and test boundary-breaking inputs safely.",
+    "Track how backend state changes after each request to understand the exploitable path.",
+    "Once behavior is confirmed, chain the minimum required steps to reach sensitive data exposure."
+  ]
+}

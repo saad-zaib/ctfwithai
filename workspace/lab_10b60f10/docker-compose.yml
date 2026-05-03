@@ -1,0 +1,7 @@
+services:
+  lab_10b60f10:
+    build: .
+    container_name: lab_10b60f10
+    ports:
+      - "3005:3005"
+    restart: unless-stopped

@@ -1,0 +1,11 @@
+{
+  "title": "Custom Lab",
+  "description": null,
+  "category": "web",
+  "difficulty": "medium",
+  "flag": "CTF{RCE_9270D7F8}",
+  "vuln_type": "custom",
+  "ports": {
+    "web_service": 3005
+  }
+}

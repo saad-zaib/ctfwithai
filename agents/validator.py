@@ -254,9 +254,11 @@ If it does:
 - If stuck on CVE-specific payload details, use web_search for targeted references.
 - VALIDATION_PASS is only valid if the exact flag string appeared in the output of run_bash or http_request.
   Reading the flag in source code does NOT count as exploitation — you must retrieve it at runtime via HTTP or shell.
+- Before declaring VALIDATION_PASS you MUST ask yourself: which specific run_bash or http_request result in THIS session contained the flag string? If you cannot point to one, you have NOT retrieved it. Hallucinating a flag from source code analysis is strictly forbidden and will be automatically rejected.
+- If the exploit path exists in source code but all runtime attempts return errors or no flag: declare VALIDATION_FAIL. State explicitly whether the vulnerability sink exists but is broken/unreachable at runtime, or is absent entirely. Example: "Sink exists at server.js:27 but response._formData is never populated with a callable — exploit path is structurally broken."
 - Final result must be one line starting with either:
-  - VALIDATION_PASS: ... (must include the exact flag string retrieved via exploitation)
-  - VALIDATION_FAIL: ... (must include concrete fix guidance, only after exhausting all approaches)
+  - VALIDATION_PASS: ... (must include the exact flag string copy-pasted from a tool output in this session)
+  - VALIDATION_FAIL: ... (must include concrete fix guidance AND state whether the sink exists-but-broken or is absent entirely)
 """
 
 
