@@ -146,7 +146,11 @@ services:
 
 # ── Per-framework real boilerplate ────────────────────────────────────────────
 
-def _nextjs_boilerplate(port: int = 3000) -> dict[str, str]:
+def _nextjs_boilerplate(port: int = 3000, version: str = "") -> dict[str, str]:
+    next_ver = version if version else "14.2.3"
+    # Ensure version looks like a full semver; if only major given, expand it
+    if next_ver and "." not in next_ver:
+        next_ver = f"{next_ver}.0.0"
     pkg = {
         "name": "ctf-lab",
         "version": "1.0.0",
@@ -157,7 +161,7 @@ def _nextjs_boilerplate(port: int = 3000) -> dict[str, str]:
             "start": f"next start -p {port}",
         },
         "dependencies": {
-            "next": "14.2.3",
+            "next": next_ver,
             "react": "^18.3.0",
             "react-dom": "^18.3.0",
         },
@@ -200,13 +204,14 @@ module.exports = nextConfig;
     }
 
 
-def _express_boilerplate(port: int = 3000) -> dict[str, str]:
+def _express_boilerplate(port: int = 3000, version: str = "") -> dict[str, str]:
+    express_ver = f"^{version}" if version else "^4.19.2"
     pkg = {
         "name": "ctf-lab",
         "version": "1.0.0",
         "main": "app.js",
         "scripts": {"start": "node app.js"},
-        "dependencies": {"express": "^4.19.2"},
+        "dependencies": {"express": express_ver},
     }
     app_js = f"""\
 const express = require('express');
@@ -234,7 +239,7 @@ app.listen(PORT, () => console.log(`Server running on port ${{PORT}}`));
     }
 
 
-def _flask_boilerplate(port: int = 5000) -> dict[str, str]:
+def _flask_boilerplate(port: int = 5000, version: str = "") -> dict[str, str]:
     app_py = f"""\
 from flask import Flask, request, render_template_string, jsonify
 import os
@@ -249,17 +254,18 @@ def index():
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port={port}, debug=False)
 """
+    flask_ver = version if version else "3.0.3"
     df = _DOCKERFILE_FLASK.replace("5000", str(port))
-    df = df.replace('CMD ["python", "app.py"]', f'CMD ["python", "-u", "app.py"]')
+    df = df.replace('CMD ["python", "app.py"]', 'CMD ["python", "-u", "app.py"]')
     return {
         "app.py": app_py,
-        "requirements.txt": "flask==3.0.3\n",
+        "requirements.txt": f"flask=={flask_ver}\n",
         "Dockerfile": df,
         "docker-compose.yml": _DOCKERCOMPOSE_TEMPLATE.format(port=port),
     }
 
 
-def _fastapi_boilerplate(port: int = 8000) -> dict[str, str]:
+def _fastapi_boilerplate(port: int = 8000, version: str = "") -> dict[str, str]:
     main_py = f"""\
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse
@@ -272,16 +278,17 @@ FLAG = os.environ.get('FLAG', 'CTF{{flag_not_set}}')
 async def root():
     return '<html><body><h1>CTF Challenge</h1><p>Find the flag.</p></body></html>'
 """
+    fastapi_ver = version if version else "0.111.0"
     df = _DOCKERFILE_FASTAPI.replace("8000", str(port))
     return {
         "main.py": main_py,
-        "requirements.txt": "fastapi==0.111.0\nuvicorn[standard]==0.30.1\n",
+        "requirements.txt": f"fastapi=={fastapi_ver}\nuvicorn[standard]==0.30.1\n",
         "Dockerfile": df,
         "docker-compose.yml": _DOCKERCOMPOSE_TEMPLATE.format(port=port),
     }
 
 
-def _django_boilerplate(port: int = 8000) -> dict[str, str]:
+def _django_boilerplate(port: int = 8000, version: str = "") -> dict[str, str]:
     settings = f"""\
 import os
 from pathlib import Path
@@ -351,6 +358,7 @@ from django.urls import path
 from . import views
 urlpatterns = [path('', views.index, name='index')]
 """
+    django_ver = version if version else "5.0.6"
     df = _DOCKERFILE_DJANGO.replace("8000", str(port))
     return {
         "manage.py": manage,
@@ -360,7 +368,7 @@ urlpatterns = [path('', views.index, name='index')]
         "app/__init__.py": "",
         "app/views.py": app_views,
         "app/urls.py": app_urls,
-        "requirements.txt": "django==5.0.6\n",
+        "requirements.txt": f"django=={django_ver}\n",
         "Dockerfile": df,
         "docker-compose.yml": _DOCKERCOMPOSE_TEMPLATE.format(port=port),
     }
@@ -406,13 +414,14 @@ if __name__ == '__main__':
 
 _FRAMEWORK_FACTORIES = {
     "nextjs": _nextjs_boilerplate,
-    "next": _nextjs_boilerplate,
     "express": _express_boilerplate,
     "flask": _flask_boilerplate,
     "fastapi": _fastapi_boilerplate,
     "django": _django_boilerplate,
     "php": _php_boilerplate,
-    "laravel": _php_boilerplate,
+    "rails": None,
+    "gin": None,
+    "spring": None,
 }
 
 # Files that must always exist — added even if not in the plan
@@ -422,28 +431,18 @@ _REQUIRED_FILES = {"Dockerfile", "docker-compose.yml"}
 # ── Framework detection ────────────────────────────────────────────────────────
 
 def _detect_framework(spec: dict[str, Any] | None, plan: BuildPlan) -> str:
-    spec = spec or {}
+    """
+    Priority order:
+    1. plan.scaffold_framework — set by architect LLM, canonical key, most reliable
+    2. Dependency-based inference — unambiguous package names
+    3. File extension inference — last resort fallback
+    Spec-string guessing is removed: the architect is responsible for canonical naming.
+    """
+    # 1. Architect-set canonical key — always trust this first
+    if plan.scaffold_framework and plan.scaffold_framework in _FRAMEWORK_FACTORIES:
+        return plan.scaffold_framework
 
-    # Direct spec key
-    framework = str(spec.get("framework", "")).strip().lower()
-    if framework:
-        return framework
-
-    # Nested context.tech_stack.framework
-    ctx = spec.get("context", {})
-    if isinstance(ctx, dict):
-        ts = ctx.get("tech_stack", {})
-        if isinstance(ts, dict):
-            fw = str(ts.get("framework", "")).strip().lower()
-            if fw:
-                return fw
-        # Also check context.tech_stack as a string
-        ts_str = str(ctx.get("tech_stack", "")).lower()
-        for fw in ("nextjs", "next", "express", "flask", "fastapi", "django", "laravel", "rails", "gin", "spring"):
-            if fw in ts_str:
-                return fw
-
-    # Infer from plan dependencies
+    # 2. Infer from plan dependencies (unambiguous package names)
     dep_names: list[str] = []
     for dep in plan.dependencies or []:
         if isinstance(dep, dict):
@@ -459,14 +458,20 @@ def _detect_framework(spec: dict[str, Any] | None, plan: BuildPlan) -> str:
         return "express"
     if any(n == "fastapi" for n in dep_names):
         return "fastapi"
-    if any(n in {"flask"} for n in dep_names):
+    if any(n == "flask" for n in dep_names):
         return "flask"
     if any(n == "django" for n in dep_names):
         return "django"
     if any(n == "laravel" for n in dep_names):
         return "php"
+    if any(n in {"rails", "sinatra"} for n in dep_names):
+        return "rails"
+    if any(n in {"gin", "echo", "fiber"} for n in dep_names):
+        return "gin"
+    if any(n in {"spring-boot", "spring"} for n in dep_names):
+        return "spring"
 
-    # Infer from plan files extensions
+    # 3. File extension inference — last resort
     for row in plan.files or []:
         if not isinstance(row, dict):
             continue
@@ -477,6 +482,8 @@ def _detect_framework(spec: dict[str, Any] | None, plan: BuildPlan) -> str:
             return "php"
         if name in ("gemfile",) or ext == ".rb":
             return "rails"
+        if ext == ".go" or name in ("go.mod",):
+            return "gin"
 
     return ""
 
@@ -544,20 +551,26 @@ def apply_minimal_scaffold(
     root.mkdir(parents=True, exist_ok=True)
 
     framework = _detect_framework(spec, plan)
+    framework_version = str(plan.framework_version or "").strip()
     port = _detect_port(spec, plan)
+
+    _DEFAULT_PORTS = {
+        "nextjs": 3000,
+        "express": 3000,
+        "flask": 5000,
+        "fastapi": 8000,
+        "django": 8000,
+        "php": 80,
+        "rails": 3000,
+        "gin": 8080,
+        "spring": 8080,
+    }
 
     # Get real boilerplate for the detected framework
     factory = _FRAMEWORK_FACTORIES.get(framework)
     if factory:
-        default_port = {
-            "nextjs": 3000, "next": 3000,
-            "express": 3000,
-            "flask": 5000,
-            "fastapi": 8000,
-            "django": 8000,
-            "php": 80, "laravel": 80,
-        }.get(framework, 5000)
-        boilerplate = factory(port or default_port)
+        default_port = _DEFAULT_PORTS.get(framework, 5000)
+        boilerplate = factory(port or default_port, version=framework_version)
     else:
         boilerplate = _generic_boilerplate(port or 5000)
 
@@ -599,13 +612,14 @@ def apply_minimal_scaffold(
         created.append(display_rel)
 
     logger.info(
-        "[Scaffold] framework=%s port=%s | created=%s existing=%s",
-        framework or "generic", port or "default",
-        len(created), len(existing),
+        "[Scaffold] framework=%s version=%s port=%s | created=%s existing=%s",
+        framework or "generic", framework_version or "default",
+        port or "default", len(created), len(existing),
     )
 
     return {
         "framework_hint": framework or "generic",
+        "framework_version": framework_version or "default",
         "created": created,
         "existing": existing,
         "skipped_invalid": skipped_invalid,

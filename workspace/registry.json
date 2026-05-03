@@ -2459,5 +2459,74 @@
         "web_service": 3008
       }
     }
+  },
+  "lab_ea198190": {
+    "lab_id": "lab_ea198190",
+    "user_id": "user_20e2c9e3b0ea",
+    "session_token": "b7ef8f9f-8b4b-4e79-81d5-89cc8811f4e5",
+    "created_at": "2026-05-03T16:00:54.409722",
+    "expires_at": "2026-05-03T18:00:54.409722",
+    "service_urls": {
+      "app": "http://localhost:3001"
+    },
+    "par_time": 232.84,
+    "lab_dir": "workspace\\lab_ea198190",
+    "status": "active",
+    "challenge": {
+      "title": "Custom Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "medium",
+      "flag": "CTF{RCE_FC320041}",
+      "ports": {
+        "web_service": 3001
+      }
+    }
+  },
+  "lab_aecebb4b": {
+    "lab_id": "lab_aecebb4b",
+    "user_id": "user_20e2c9e3b0ea",
+    "session_token": "d93a9f3a-217d-46a0-b926-5906f1eb1603",
+    "created_at": "2026-05-03T16:37:19.722652",
+    "expires_at": "2026-05-03T18:37:19.722652",
+    "service_urls": {
+      "app": "http://localhost:3001"
+    },
+    "par_time": 225.92,
+    "lab_dir": "workspace\\lab_aecebb4b",
+    "status": "active",
+    "challenge": {
+      "title": "Custom Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "medium",
+      "flag": "CTF{RCE_CEC7C623}",
+      "ports": {
+        "web_service": 3001
+      }
+    }
+  },
+  "lab_6716b6b3": {
+    "lab_id": "lab_6716b6b3",
+    "user_id": "user_20e2c9e3b0ea",
+    "session_token": "0cffb422-0864-4881-93a2-3e68cd073f25",
+    "created_at": "2026-05-03T17:07:59.413787",
+    "expires_at": "2026-05-03T19:07:59.413787",
+    "service_urls": {
+      "app": "http://localhost:3002"
+    },
+    "par_time": 218.47,
+    "lab_dir": "workspace\\lab_6716b6b3",
+    "status": "active",
+    "challenge": {
+      "title": "Custom Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "medium",
+      "flag": "CTF{RCE_E42D048C}",
+      "ports": {
+        "web_service": 3002
+      }
+    }
   }
 }

@@ -21,6 +21,8 @@ class BuildPlan:
     docker: dict[str, Any] = field(default_factory=dict)
     dependencies: list[dict[str, Any]] = field(default_factory=list)
     notes: str = ""
+    scaffold_framework: str = ""
+    framework_version: str = ""
 
 
 @dataclass

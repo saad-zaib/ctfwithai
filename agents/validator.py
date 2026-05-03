@@ -184,6 +184,13 @@ def _sanitize_fix_report(report: str) -> str:
         "hardened/non-vulnerable",
         "option (a)",
         "option a:",
+        "remove dynamic",
+        "remove path resolution",
+        "enforce strict schema",
+        "never execute deserialized",
+        "add input validation",
+        "sanitize input",
+        "disable the",
     ]
     if any(phrase in lower for phrase in poison_phrases):
         # Extract everything after "VALIDATION_FAIL:" header line and replace
@@ -255,10 +262,21 @@ If it does:
 - VALIDATION_PASS is only valid if the exact flag string appeared in the output of run_bash or http_request.
   Reading the flag in source code does NOT count as exploitation — you must retrieve it at runtime via HTTP or shell.
 - Before declaring VALIDATION_PASS you MUST ask yourself: which specific run_bash or http_request result in THIS session contained the flag string? If you cannot point to one, you have NOT retrieved it. Hallucinating a flag from source code analysis is strictly forbidden and will be automatically rejected.
-- If the exploit path exists in source code but all runtime attempts return errors or no flag: declare VALIDATION_FAIL. State explicitly whether the vulnerability sink exists but is broken/unreachable at runtime, or is absent entirely. Example: "Sink exists at server.js:27 but response._formData is never populated with a callable — exploit path is structurally broken."
+- If the exploit path exists in source code but all runtime attempts return errors or no flag: declare VALIDATION_FAIL.
+  Your VALIDATION_FAIL message MUST include ALL of the following — if any is missing it is incomplete:
+    A. SINK: file:line where the vulnerability sink lives (e.g. "server.js:83 initializeModelChunk")
+    B. BROKEN_AT: the exact file:line and variable/field where the exploit chain breaks at runtime
+       (e.g. "processFlight line 22 — chunk._response is overwritten before attacker _prefix is applied")
+    C. RUNTIME_EVIDENCE: what the actual tool output showed (e.g. "flag:null in all 5 attempts")
+    D. ROOT_CAUSE: one sentence — what specific line of code causes the breakage and why
+       (e.g. "line 22 unconditionally replaces chunk._response with a clean object, discarding attacker's _prefix and _formData.get overrides")
+    E. FIX: the minimal code change needed — a specific line edit, not a feature removal
+       (e.g. "change `chunks[id]._response = response` to only set _response when the chunk does not already have one from the attacker payload")
+  FORBIDDEN in FIX: never tell the coder to remove the vulnerability, add validation, sanitize input,
+  or make the app non-vulnerable. The fix must preserve the vulnerability and make it exploitable.
 - Final result must be one line starting with either:
   - VALIDATION_PASS: ... (must include the exact flag string copy-pasted from a tool output in this session)
-  - VALIDATION_FAIL: ... (must include concrete fix guidance AND state whether the sink exists-but-broken or is absent entirely)
+  - VALIDATION_FAIL: ... (must include SINK + BROKEN_AT + RUNTIME_EVIDENCE + ROOT_CAUSE + FIX as above)
 """
 
 
@@ -345,8 +363,17 @@ def _write_failure_report(
             "## Failure Summary",
             f"```\n{details}\n```",
             "",
-            "## Fix Report",
+            "## Sink Diagnosis",
+            "_(Coder: read this section carefully before making any fix)_",
             f"```\n{fix_report}\n```",
+            "",
+            "## Required Fix Format",
+            "_(Coder: the VALIDATION_FAIL above must have answered A-E. Act on them in order.)_",
+            "  A. SINK — which file:line is the vulnerability sink",
+            "  B. BROKEN_AT — which file:line is the exact point the exploit chain breaks at runtime",
+            "  C. RUNTIME_EVIDENCE — what did the exploit tool output show (flag:null / error / wrong response)",
+            "  D. ROOT_CAUSE — one sentence: what specific line causes the breakage and why",
+            "  E. FIX — the minimal line edit to make the exploit work (never remove the vulnerability)",
             "",
             "## Exploit Tool Outputs",
             "\n\n".join(exploit_outputs) if exploit_outputs else "_No exploit tools were called._",

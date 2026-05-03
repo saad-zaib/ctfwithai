@@ -34,7 +34,29 @@ class ArchitectAgent:
             "3. Never add endpoints like /api/challenge-info that advertise 'non-vulnerable' status. "
             "Never add comments saying 'non-vulnerable baseline'. "
             "Never plan a 'hardened' or 'safe' version of the app.\n"
-            "4. The exploit_chain field must list the exact HTTP requests or code needed to retrieve the flag."
+            "4. The exploit_chain field must list the exact HTTP requests or code needed to retrieve the flag.\n\n"
+            "## scaffold_framework and framework_version — REQUIRED OUTPUT FIELDS\n"
+            "Every build plan MUST include two additional top-level keys:\n\n"
+            "  scaffold_framework: one of the following canonical identifiers (choose the closest match):\n"
+            "    nextjs      — Next.js (any version, including App Router, RSC)\n"
+            "    express     — Express.js, Node.js plain, Fastify, NestJS, Koa, or any other Node HTTP framework\n"
+            "    flask       — Flask (any version)\n"
+            "    fastapi     — FastAPI\n"
+            "    django      — Django\n"
+            "    php         — PHP, Laravel, Symfony, WordPress\n"
+            "    rails       — Ruby on Rails\n"
+            "    gin         — Go / Gin / any Go HTTP framework\n"
+            "    spring      — Java Spring Boot\n\n"
+            "  framework_version: the primary package version string to use (e.g. '14', '4.19', '3.0').\n"
+            "  If the spec or CVE targets a SPECIFIC vulnerable version, use that version.\n"
+            "  If no specific version is required, use an empty string — scaffold will pick a stable default.\n\n"
+            "Examples:\n"
+            "  spec says 'Next.js 14 RSC'        → scaffold_framework: 'nextjs',  framework_version: '14'\n"
+            "  spec says 'Express.js 5.x'         → scaffold_framework: 'express', framework_version: '5'\n"
+            "  spec says 'Node.js custom server'  → scaffold_framework: 'express', framework_version: ''\n"
+            "  spec says 'Flask 2.1'              → scaffold_framework: 'flask',   framework_version: '2.1'\n"
+            "  spec says 'Laravel 10'             → scaffold_framework: 'php',     framework_version: '10'\n"
+            "  spec says 'React Server Components'→ scaffold_framework: 'nextjs',  framework_version: ''\n"
         )
         hard_reset_instruction = ""
         if self.handoff.get("suggested_scope") in ("plan_refresh", "concept_refresh"):
@@ -72,4 +94,6 @@ class ArchitectAgent:
             docker=plan_json.get("docker", {}) or {},
             dependencies=plan_json.get("dependencies", []) or [],
             notes=plan_json.get("notes", ""),
+            scaffold_framework=str(plan_json.get("scaffold_framework", "") or "").strip().lower(),
+            framework_version=str(plan_json.get("framework_version", "") or "").strip(),
         )
