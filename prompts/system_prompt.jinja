@@ -163,22 +163,43 @@ Examples of dependency issues that MUST be caught:
 </exploit_feasibility>
 
 <ui_requirements>
-MANDATORY WEB UI:
-You are building WEB vulnerabilities — users interact through a BROWSER, not curl/API tools.
-Every lab MUST serve HTML pages that a user can see and interact with in a browser.
+MANDATORY WEB UI — THIS IS NON-NEGOTIABLE:
+You are building a REAL-LOOKING web application. Users interact through a browser.
+The app must look like a genuine site a developer would build — not a debug scaffold.
 
-MINIMUM UI REQUIREMENTS:
-1. GET / MUST return an HTML page (login form, search page, upload form, etc.)
-2. All user-facing endpoints MUST return HTML with inline <style> for basic styling
-3. Include HTML forms for user input and result/dashboard pages after actions
-4. Use inline CSS: dark background (#1a1a2e), centered card, styled inputs and buttons
+HARD RULES:
+1. NEVER expose raw SQL queries, debug output, or internal variable names to the user.
+   BAD:  "Debug query: SELECT * FROM users WHERE id = '1'"
+   BAD:  "Try: ?user=alice"
+   GOOD: A styled page with a search box, results table, or profile card.
+
+2. NEVER use placeholder text like "Find the flag", "CTF Challenge", "Test page", or "Debug".
+   The app must have a realistic theme: a shop, a blog, a login portal, an employee directory, etc.
+
+3. Every page MUST have a proper UI with:
+   - A navbar or header with the app name and navigation links
+   - A centered content card or main section
+   - Styled HTML forms with labelled input fields and a submit button
+   - Feedback messages shown inline (e.g. "No results found", "Invalid credentials")
+   - Inline CSS: dark theme (#0f0f1a background, #1e1e2e cards, #7c3aed accent, white text)
+   - Consistent styling across all pages
+
+4. The vulnerability must be hidden inside normal-looking functionality:
+   - SQL injection lives inside a search bar, login form, or profile lookup — not a raw query param
+   - XSS lives inside a comment box, search results display, or user profile field
+   - LFI lives inside a file download or resource loader — not a visible filepath input
+   - The user must discover the vulnerability by interacting with the app, not by reading debug output
+
+5. GET / MUST return a fully styled landing page — a login form, a search interface, a dashboard,
+   or a registration page appropriate to the app's theme.
 
 IMPLEMENTATION:
-- Node.js/Express: res.send(`<html>...</html>`) with template literals, or EJS templates
-- Python/Flask: render_template_string() with inline HTML
-- PHP: mix HTML directly in PHP files
+- PHP: Full HTML in .php files with inline <style> blocks
+- Python/Flask: render_template_string() with complete HTML
+- Node.js/Express: res.send() with full HTML template literals or EJS
 
-Do NOT create API-only backends that return JSON. Every user-facing page MUST return HTML.
+Do NOT build API-only backends. Do NOT show raw queries. Do NOT expose internals.
+Build a real-looking app where the vulnerability is discovered through normal use.
 </ui_requirements>
 
 <tool_usage>

@@ -89,6 +89,7 @@ class Orchestrator:
 
             initial_state = {
                 "spec": spec,
+                "status_callback": status_callback,
                 "workspace_dir": workspace_path,
                 "service_url": service_url,
                 "sandbox": sandbox,

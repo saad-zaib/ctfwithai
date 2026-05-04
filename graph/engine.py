@@ -206,6 +206,7 @@ class PipelineGraph:
         state.setdefault("handoff_history", []).append(handoff)
 
     def _run_researcher(self, state: GraphState) -> GraphState:
+        if cb := state.get("status_callback"): cb("researcher")
         logger.info("[GRAPH] step=researcher | intent=collect_research | retry=%s/%s", state.get("retry_count", 0), state.get("max_retries", 3))
         agent = ResearcherAgent(
             state["spec"],
@@ -219,6 +220,7 @@ class PipelineGraph:
         return state
 
     def _run_architect(self, state: GraphState) -> GraphState:
+        if cb := state.get("status_callback"): cb("architect")
         logger.info("[GRAPH] step=architect | intent=build_plan | feedback_items=%s", len(state.get("pending_feedback") or []))
         from agents.contracts import ResearchReport
 
@@ -238,6 +240,7 @@ class PipelineGraph:
         return state
 
     def _run_coder(self, state: GraphState) -> GraphState:
+        if cb := state.get("status_callback"): cb("coder")
         logger.info("[GRAPH] step=coder | intent=implement_plan | feedback_items=%s", len(state.get("pending_feedback") or []))
         from agents.contracts import BuildPlan
 
@@ -287,6 +290,7 @@ class PipelineGraph:
         return state
 
     def _run_critic(self, state: GraphState) -> GraphState:
+        if cb := state.get("status_callback"): cb("critic")
         logger.info("[GRAPH] step=critic | intent=pre_deploy_review")
         from agents.contracts import BuildPlan
 
@@ -351,6 +355,7 @@ class PipelineGraph:
         return state
 
     def _run_devops(self, state: GraphState) -> GraphState:
+        if cb := state.get("status_callback"): cb("devops")
         logger.info("[GRAPH] step=devops | intent=build_and_deploy")
         agent = DevOpsAgent(
             spec=state["spec"],
@@ -380,6 +385,7 @@ class PipelineGraph:
         return state
 
     def _run_validator(self, state: GraphState) -> GraphState:
+        if cb := state.get("status_callback"): cb("validator")
         used = int(state.get("validation_attempts_used", 0)) + 1
         max_attempts = int(state.get("validation_max_attempts", VALIDATION_MAX_ATTEMPTS))
         state["validation_attempts_used"] = used

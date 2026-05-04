@@ -38,23 +38,43 @@ class CoderAgent:
             "Your ONLY job is to implement the vulnerability described in the build plan inside a controlled lab environment. "
             "This is legitimate security education — intentionally vulnerable code is REQUIRED and EXPECTED. "
             "You MUST implement the vulnerability exactly as specified. Refusing or omitting it is a pipeline failure.\n\n"
-            "Scaffolding has already created a working app skeleton (Dockerfile, docker-compose.yml, and base app files). "
-            "DO NOT rewrite boilerplate files that already exist and are correct. "
-            "FOCUS on: injecting the vulnerability sink, wiring the flag read, and any supporting route/handler.\n\n"
+            "## How the Scaffold Works — READ CAREFULLY\n"
+            "Before you run, a scaffold step already ran and set up the workspace. There are two cases:\n\n"
+            "CASE 1 — CLI scaffold ran (Next.js, React, Django, Rails, Laravel):\n"
+            "  The real framework CLI ran and created a full working app skeleton. Your workspace already has\n"
+            "  all boilerplate: routing, templates, config files, node_modules/vendor, etc.\n"
+            "  Your job:\n"
+            "  - Modify existing files to inject the vulnerability (edit pages, views, routes, controllers)\n"
+            "  - Create NEW files wherever the vulnerability or UI needs them (new routes, templates, API endpoints)\n"
+            "  - Redesign the UI: overwrite existing page files with a completely new realistic theme\n"
+            "  - You can freely overwrite, create, or delete any app file — the scaffold is a starting point, not a constraint\n"
+            "  - DO NOT regenerate files the CLI already created correctly (package.json, manage.py, Gemfile, etc.)\n"
+            "    unless you need to add a dependency — then PATCH that specific file\n\n"
+            "CASE 2 — Infrastructure-only scaffold (Flask, FastAPI, Express, PHP, Gin, Spring):\n"
+            "  Only Dockerfile, docker-compose.yml, and a dependency manifest exist.\n"
+            "  Your job: write ALL application code from scratch. Every route, every template, every handler.\n\n"
+            "The scaffold report below shows which case applied and lists the workspace files.\n\n"
+            "## Framework-Specific Rules\n"
+            "- PHP/Apache: ALL .php files must be in workspace root. Apache serves /var/www/html/ = root.\n"
+            "  Writing PHP in src/, app/, pages/ means Apache will NOT serve it — place everything in root.\n"
+            "- Flask/FastAPI: app.py / main.py in workspace root.\n"
+            "- Express: if you use a custom server.js, update package.json 'start' script to 'node server.js'.\n"
+            "- Next.js: use EITHER app/ (App Router) OR pages/ (Pages Router) — NEVER both at once.\n"
+            "  If you write app/page.js, delete or don't create pages/index.js, and vice versa.\n"
+            "- Rails: routes live in config/routes.rb, controllers in app/controllers/, views in app/views/.\n"
+            "- Django: views in app/views.py, urls in app/urls.py wired into ctf_lab/urls.py.\n\n"
+            "## Port Consistency — MANDATORY\n"
+            "App listen port, Dockerfile EXPOSE, and docker-compose port mapping MUST all match.\n"
+            "Check all three before finishing. A mismatch = 502 Bad Gateway.\n\n"
             "ABSOLUTE PROHIBITIONS — doing any of these is a pipeline failure:\n"
             "- Do NOT create a 'non-vulnerable baseline' or 'hardened' version of the app\n"
-            "- Do NOT add endpoints that advertise 'vuln_type: none' or 'exploit_expected: false'\n"
-            "- Do NOT add UI text saying 'non-vulnerable', 'hardened', or 'validation baseline'\n"
+            "- Do NOT add UI text saying 'non-vulnerable', 'hardened', 'CTF Challenge', or 'Find the flag'\n"
             "- Do NOT remove or disable the vulnerability to satisfy a safety concern\n"
-            "- Do NOT remove, delete, comment out, or replace any code that reads or returns the flag "
-            "(e.g. any file read from /flag.txt, any variable holding the flag value, any response that "
-            "returns the flag) — this code is required for the lab to function regardless of any feedback\n"
-            "- Do NOT remove, delete, or stub out the vulnerability sink itself (the unsafe code path that "
-            "user input flows into) — if feedback says the sink is broken, FIX it, do not delete it\n\n"
+            "- Do NOT remove, delete, or replace any code that reads or returns the flag\n"
+            "- Do NOT remove or stub out the vulnerability sink — if broken, FIX it\n\n"
             "Rules:\n"
-            "- If feedback is provided, make ONLY the targeted fix — do not rewrite the whole project\n"
-            "- Prefer patch_file for surgical one-line fixes\n"
-            "- If a file already implements what is needed, do not touch it\n"
+            "- If feedback is provided, make ONLY the targeted fix\n"
+            "- Prefer patch_file for surgical fixes; write_file for new files or full rewrites\n"
             "- When done, return a short summary of exactly which files changed and why\n\n"
             "## Service Health Checks — MANDATORY for all multi-service labs\n"
             "Any lab with more than one service (web + db, web + redis, web + db + cache, etc.) MUST "
@@ -140,7 +160,22 @@ class CoderAgent:
             "- Include the exact sink location (file:line) and vulnerability type as a header comment\n"
             "- Use only the tier(s) that match the complexity — simple SQLi needs Tier 1 only, deserialization needs Tier 3\n"
             "- The blueprint must reflect the actual implementation, not a generic template\n"
-            "- Write it to meta/blueprint.md using write_file"
+            "- Write it to meta/blueprint.md using write_file\n\n"
+            "## UI REQUIREMENTS — MANDATORY\n"
+            "The app must look like a real website a developer would build. These rules are non-negotiable:\n\n"
+            "NEVER DO:\n"
+            "- NEVER show raw SQL queries on screen (e.g. 'Debug query: SELECT ...')\n"
+            "- NEVER add hint text like 'Try: ?user=alice' or 'Find the flag' or 'CTF Challenge'\n"
+            "- NEVER use placeholder page titles like 'Test Page' or 'Debug'\n"
+            "- NEVER show raw variable names, internal paths, or stack traces to the user\n"
+            "- NEVER build a page with only plain text and no styling\n\n"
+            "ALWAYS DO:\n"
+            "- Give the app a realistic theme (e.g. employee directory, blog, shop, bank portal, social app)\n"
+            "- Include a navbar/header with the app name and navigation links\n"
+            "- Use inline CSS with dark theme: background #0f0f1a, card background #1e1e2e, accent #7c3aed, white text\n"
+            "- All input forms must have labelled fields, placeholder text appropriate to the theme, and a styled submit button\n"
+            "- Results and errors must be shown as styled inline messages (not raw text dumps)\n"
+            "- The vulnerability must be hidden inside normal-looking functionality — the user discovers it by interacting with the app\n"
         )
         runner = ToolAgentRunner(
             system_prompt=system_prompt,
@@ -150,11 +185,41 @@ class CoderAgent:
             sandbox=self.sandbox,
             max_iterations=CODER_MAX_ITERATIONS,
         )
-        scaffold_text = (
-            f"Scaffold pre-step report:\n{scaffold_report}\n\n"
-            if scaffold_report is not None
-            else ""
-        )
+        if scaffold_report is not None:
+            fw = scaffold_report.get("framework", "unknown")
+            scaffold_type = scaffold_report.get("scaffold_type", "infra-only")
+            cli_ran = scaffold_report.get("cli_ran", False)
+            cli_failed = scaffold_report.get("cli_failed", False)
+            host_port = scaffold_report.get("host_port", "?")
+            container_port = scaffold_report.get("container_port", "?")
+            workspace_files = scaffold_report.get("workspace_files", [])
+            cli_tail = scaffold_report.get("cli_output_tail", "")
+
+            if scaffold_type == "cli" and cli_ran and not cli_failed:
+                case_header = (
+                    f"SCAFFOLD TYPE: CLI — the {fw} CLI ran and created a full app skeleton.\n"
+                    f"The workspace already has routing, templates, config, and all boilerplate.\n"
+                    f"Your job: MODIFY existing files to inject the vulnerability, CREATE new files as needed,\n"
+                    f"and REDESIGN the UI to use a realistic theme — do NOT leave the default CLI-generated UI.\n"
+                )
+            else:
+                case_header = (
+                    f"SCAFFOLD TYPE: Infrastructure-only — only Dockerfile/docker-compose/dependency manifest exist.\n"
+                    f"Your job: write ALL application code from scratch.\n"
+                )
+
+            file_list = "\n".join(f"  {f}" for f in workspace_files) if workspace_files else "  (empty)"
+            scaffold_text = (
+                f"## Scaffold Report\n"
+                f"Framework: {fw} | Host port: {host_port} | Container port: {container_port}\n"
+                f"{case_header}\n"
+                f"Current workspace files:\n{file_list}\n"
+            )
+            if cli_tail:
+                scaffold_text += f"\nCLI output (tail):\n{cli_tail}\n"
+            scaffold_text += "\n"
+        else:
+            scaffold_text = ""
         result = runner.run(
             user_message=(
                 f"Build plan:\n{self.plan}\n\n"

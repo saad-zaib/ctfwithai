@@ -1,0 +1,36 @@
+version: '3.8'
+services:
+  web:
+    build: ./web
+    container_name: lab_7d23d0a1_web
+    ports:
+      - "3001:80"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_HOST: db
+      DB_USER: ctfuser
+      DB_PASS: ctfpass
+      DB_NAME: ctfdb
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost/search.php >/dev/null || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  db:
+    image: mysql:8.0
+    container_name: lab_7d23d0a1_db
+    command: --default-authentication-plugin=mysql_native_password
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpass
+      MYSQL_DATABASE: ctfdb
+      MYSQL_USER: ctfuser
+      MYSQL_PASSWORD: ctfpass
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -prootpass --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    volumes:
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro

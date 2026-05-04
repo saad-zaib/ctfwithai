@@ -14,6 +14,8 @@ Endpoints:
 import io
 import logging
 import asyncio
+import os
+import signal
 import sys
 import uuid
 import zipfile
@@ -23,6 +25,14 @@ from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional, Any
+
+def _handle_sigterm(signum, frame):
+    # Background generation threads are daemon threads and may be blocked on
+    # LLM I/O. Force-exit so systemd stop doesn't hang indefinitely.
+    sys.stderr.write("engine: SIGTERM received — forcing exit\n")
+    os._exit(0)
+
+signal.signal(signal.SIGTERM, _handle_sigterm)
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, BackgroundTasks

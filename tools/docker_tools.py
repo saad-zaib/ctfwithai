@@ -253,46 +253,21 @@ def _run_compose(cmd: list[str], cwd: str, lab_id_hint: str = "") -> str:
 
 
 def docker_build(context_path: str = ".") -> str:
-    """Build a Docker image from the lab workspace directory."""
-    try:
-        client = _get_client()
-        abs_path = str(_resolve(context_path))
-        logger.info(f"[docker_build] Building from: {abs_path}")
-        image, logs = client.images.build(
-            path=abs_path,
-            dockerfile="Dockerfile",
-            rm=True,
-            forcerm=True,
-        )
-        log_list = list(logs)
-        last_lines = [l.get("stream", "") for l in log_list if l.get("stream")][-5:]
-        return f"OK: Image built successfully: {image.id[:12]}\nFinal steps:\n{''.join(last_lines)}"
-
-    except docker.errors.BuildError as e:
-        all_log_lines = []
-        if hasattr(e, 'build_log') and e.build_log:
-            all_log_lines = [l.get('stream', '') for l in e.build_log if l.get('stream')]
-
-        extracted = _extract_build_errors(all_log_lines) if all_log_lines else str(e)
-
-        return (
-            f"ERROR: [docker_build FAILED]\n"
-            f"Root cause:\n{extracted}\n\n"
-            f"Fix the file causing this error, then re-run docker_build."
-        )
-
-    except Exception as e:
-        return f"ERROR: [docker_build FAILED] Unexpected error: {type(e).__name__}: {e}"
+    """Build all images defined in docker-compose.yml using docker compose build."""
+    result = _run_compose(["build"], cwd=context_path)
+    if result.startswith("ERROR"):
+        return f"ERROR: [docker_build FAILED]\n{result}\n\nFix the file causing this error, then re-run docker_build."
+    return f"OK: Image built successfully\n{result}"
 
 
 def docker_up(compose_file: str = ".", lab_id: str = "") -> str:
-    """Run docker compose up -d --build. Includes auto-diagnosis if startup fails."""
+    """Run docker compose up -d. Includes auto-diagnosis if startup fails."""
     # Tear down stale containers first (idempotent)
     teardown = _run_compose(["down", "--remove-orphans"], cwd=compose_file)
     logger.info(f"[docker_up] Pre-teardown: {teardown[:120]}")
 
     return _run_compose(
-        ["up", "-d", "--build"],
+        ["up", "-d"],
         cwd=compose_file,
         lab_id_hint=lab_id,
     )

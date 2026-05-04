@@ -2551,5 +2551,166 @@
         "web_service": 3003
       }
     }
+  },
+  "lab_5a561f27": {
+    "lab_id": "lab_5a561f27",
+    "user_id": "user_0e00ed973613",
+    "session_token": "17841d4e-0a88-4182-aa61-376834dbc381",
+    "created_at": "2026-05-04T03:59:41.861695",
+    "expires_at": "2026-05-04T05:59:41.861678",
+    "service_urls": {
+      "app": "http://localhost:3000"
+    },
+    "par_time": 106.03,
+    "lab_dir": "workspace/lab_5a561f27",
+    "status": "active",
+    "challenge": {
+      "title": "Custom Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "medium",
+      "flag": "CTF{INJECTIO_212C0D0B}",
+      "ports": {
+        "web_service": 3000
+      }
+    }
+  },
+  "lab_25822ef3": {
+    "lab_id": "lab_25822ef3",
+    "user_id": "user_5c50ce6fbdde",
+    "session_token": "f91cdd8c-c7b2-478e-a40b-1809531e2a86",
+    "created_at": "2026-05-04T04:53:22.751950",
+    "expires_at": "2026-05-04T06:53:22.751933",
+    "service_urls": {
+      "app": "http://localhost:3000"
+    },
+    "par_time": 113.51,
+    "lab_dir": "workspace/lab_25822ef3",
+    "status": "active",
+    "challenge": {
+      "title": "Custom Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "medium",
+      "flag": "CTF{INJECTIO_71DF386A}",
+      "ports": {
+        "web_service": 3000
+      }
+    }
+  },
+  "lab_d246458a": {
+    "lab_id": "lab_d246458a",
+    "user_id": "user_5c50ce6fbdde",
+    "session_token": "575d3913-2c4a-4592-a8f2-121b9cea9a89",
+    "created_at": "2026-05-04T05:00:10.233952",
+    "expires_at": "2026-05-04T07:00:10.233935",
+    "service_urls": {
+      "app": "http://localhost:3000"
+    },
+    "par_time": 113.66,
+    "lab_dir": "workspace/lab_d246458a",
+    "status": "active",
+    "challenge": {
+      "title": "Custom Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "medium",
+      "flag": "CTF{INJECTIO_3B69C217}",
+      "ports": {
+        "web_service": 3000
+      }
+    }
+  },
+  "lab_c3fced5b": {
+    "lab_id": "lab_c3fced5b",
+    "user_id": "user_0e00ed973613",
+    "session_token": "a6cbd93b-5954-4c9e-aae8-f3f8a6ec8ac5",
+    "created_at": "2026-05-04T05:13:47.598972",
+    "expires_at": "2026-05-04T07:13:47.598955",
+    "service_urls": {
+      "app": "http://localhost:3001"
+    },
+    "par_time": 103.05,
+    "lab_dir": "workspace/lab_c3fced5b",
+    "status": "active",
+    "challenge": {
+      "title": "Custom Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "medium",
+      "flag": "CTF{INJECTIO_E2A16E8B}",
+      "ports": {
+        "web_service": 3001
+      }
+    }
+  },
+  "lab_2496d98d": {
+    "lab_id": "lab_2496d98d",
+    "user_id": "user_14dd4a932fe3",
+    "session_token": "d0af9eb0-bd41-47a4-bd04-4edb74102ab9",
+    "created_at": "2026-05-04T05:24:18.276662",
+    "expires_at": "2026-05-04T07:24:18.276644",
+    "service_urls": {
+      "app": "http://localhost:3001"
+    },
+    "par_time": 86.57,
+    "lab_dir": "workspace/lab_2496d98d",
+    "status": "active",
+    "challenge": {
+      "title": "Custom Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "medium",
+      "flag": "CTF{INJECTIO_E7D29671}",
+      "ports": {
+        "web_service": 3001
+      }
+    }
+  },
+  "lab_6b31311d": {
+    "lab_id": "lab_6b31311d",
+    "user_id": "user_b52214a2d8af",
+    "session_token": "1ee65c1f-8323-49c4-b4e1-cd3505c19c6f",
+    "created_at": "2026-05-04T05:52:44.763879",
+    "expires_at": "2026-05-04T07:52:44.763862",
+    "service_urls": {
+      "app": "http://localhost:3001"
+    },
+    "par_time": 406.93,
+    "lab_dir": "workspace/lab_6b31311d",
+    "status": "active",
+    "challenge": {
+      "title": "Custom Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "medium",
+      "flag": "CTF{INJECTIO_BC3962E9}",
+      "ports": {
+        "web_service": 3001
+      }
+    }
+  },
+  "lab_31499fa8": {
+    "lab_id": "lab_31499fa8",
+    "user_id": "user_aaef18fba7cb",
+    "session_token": "ef558aa1-09a2-4fe9-91c5-0fe867042dd6",
+    "created_at": "2026-05-04T06:23:55.852759",
+    "expires_at": "2026-05-04T08:23:55.852727",
+    "service_urls": {
+      "app": "http://localhost:3002"
+    },
+    "par_time": 140.04,
+    "lab_dir": "workspace/lab_31499fa8",
+    "status": "active",
+    "challenge": {
+      "title": "Custom Lab",
+      "description": null,
+      "category": "web",
+      "difficulty": "medium",
+      "flag": "CTF{SSRF_CF289B44}",
+      "ports": {
+        "web_service": 3002
+      }
+    }
   }
 }
