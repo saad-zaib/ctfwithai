@@ -196,6 +196,7 @@ class Orchestrator:
                 spec=spec,
                 workspace_dir=workspace_path,
                 validation_summary=validation.get("details", ""),
+                validation_result=validation,
             )
 
             par_time = round(time.time() - start_time, 2)
@@ -206,6 +207,7 @@ class Orchestrator:
                 service_urls=service_urls,
                 par_time=par_time,
                 user_id=user_id,
+                writeup_md=writeup_result.get("writeup_md", ""),
             )
 
             return {

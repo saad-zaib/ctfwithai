@@ -200,6 +200,12 @@ def _run_compose(cmd: list[str], cwd: str, lab_id_hint: str = "") -> str:
     import os
     env = os.environ.copy()
     env["BUILDKIT_PROGRESS"] = "plain"
+    # Ensure images are pulled for the host architecture (ARM64 server).
+    # Without this, Docker defaults to amd64 images which crash with
+    # "exec format error" on aarch64 hosts.
+    _arch = os.uname().machine
+    _docker_arch = "arm64" if _arch == "aarch64" else ("amd64" if _arch == "x86_64" else _arch)
+    env.setdefault("DOCKER_DEFAULT_PLATFORM", f"linux/{_docker_arch}")
     if _FLAG:
         env["FLAG"] = _FLAG
 

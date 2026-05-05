@@ -28,6 +28,7 @@ class RegisterLabTool:
         service_urls: dict,
         par_time: float,
         user_id: str = "anonymous",
+        writeup_md: str = "",
     ) -> dict:
         """
         Register a completed, verified lab.
@@ -55,6 +56,7 @@ class RegisterLabTool:
             "par_time": par_time,
             "lab_dir": lab_dir,
             "status": "active",
+            "writeup_md": writeup_md,
             "challenge": {
                 "title": challenge.get("title", "Security Challenge"),
                 "description": challenge.get("description", ""),
