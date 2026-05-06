@@ -179,9 +179,13 @@ def _cli_dockerfile(framework: str, port: int) -> str:
 def _infra_only_files(framework: str, container_port: int, version: str) -> dict[str, str]:
     """Return infrastructure files only — no application logic."""
     if framework == "express":
+        # Use server.js as the canonical entry point so scaffolding and coder
+        # agree by default.  The coder may rename it — when it does, it must
+        # update package.json AND Dockerfile to match (enforced by prompt).
+        entry = "server.js"
         pkg = {
-            "name": "ctf-lab", "version": "1.0.0", "main": "app.js",
-            "scripts": {"start": "node app.js"},
+            "name": "ctf-lab", "version": "1.0.0", "main": entry,
+            "scripts": {"start": f"node {entry}"},
             "dependencies": {"express": f"^{version}" if version else "^4.19.2"},
         }
         return {
@@ -193,7 +197,7 @@ def _infra_only_files(framework: str, container_port: int, version: str) -> dict
                 f"RUN npm install\n"
                 f"COPY . .\n"
                 f"EXPOSE {container_port}\n"
-                f'CMD ["node", "app.js"]\n'
+                f'CMD ["node", "{entry}"]\n'
             ),
         }
     if framework == "flask":
@@ -399,6 +403,311 @@ def _patch_rails_port(root: Path, port: int):
         puma.write_text(content)
 
 
+# ── Universal launch-reference sync ──────────────────────────────────────────
+
+def _sync_launch_references(root: Path) -> None:
+    """Auto-repair broken launch references in Dockerfile and package.json.
+
+    Runs after every coder pass.  For each filename referenced in a launch
+    config (Dockerfile CMD/ENTRYPOINT, package.json main/scripts.start), checks
+    whether that file exists on disk.  If it does not, scans the workspace for
+    the most plausible replacement (same extension, root-level, closest name)
+    and patches the reference in-place.
+
+    This is technology-agnostic: Node, Python, PHP, Go, Ruby, Java — any
+    framework or CMS.  It never touches files whose references already resolve.
+    """
+
+    def _files_by_ext(ext: str) -> list[str]:
+        """Root-level workspace files with the given extension, sorted by name."""
+        return sorted(
+            p.name for p in root.iterdir()
+            if p.is_file() and p.suffix.lower() == ext
+        )
+
+    def _best_replacement(missing: str, root: Path) -> str | None:
+        """Find the most plausible on-disk substitute for a missing filename."""
+        ext = Path(missing).suffix.lower()
+        candidates = _files_by_ext(ext) if ext else []
+        if not candidates:
+            return None
+        # Prefer exact stem match, then shortest name
+        stem = Path(missing).stem.lower()
+        for c in candidates:
+            if Path(c).stem.lower() == stem:
+                return c
+        return candidates[0]
+
+    # ── Dockerfile CMD / ENTRYPOINT ───────────────────────────────────────────
+    df_path = root / "Dockerfile"
+    if df_path.exists():
+        try:
+            content = df_path.read_text(encoding="utf-8")
+            lines = content.splitlines(keepends=True)
+            new_lines = []
+            changed = False
+            for line in lines:
+                stripped = line.strip().upper()
+                if stripped.startswith("CMD ") or stripped.startswith("ENTRYPOINT "):
+                    # Extract all token-like strings from the directive
+                    tokens = re.findall(r'"([^"]+)"', line)
+                    for tok in tokens:
+                        if (
+                            "." in tok
+                            and not tok.startswith("/")
+                            and not tok.startswith("-")
+                            and not re.match(r'^[\d.]+$', tok)
+                            and not re.match(r'^https?://', tok)
+                            and not (root / tok).exists()
+                        ):
+                            replacement = _best_replacement(tok, root)
+                            if replacement and replacement != tok:
+                                line = line.replace(f'"{tok}"', f'"{replacement}"', 1)
+                                changed = True
+                                logger.info(
+                                    "[Scaffold] Dockerfile: replaced missing ref '%s' → '%s'",
+                                    tok, replacement,
+                                )
+                new_lines.append(line)
+            if changed:
+                df_path.write_text("".join(new_lines), encoding="utf-8")
+        except Exception as exc:
+            logger.warning("[Scaffold] Could not repair Dockerfile references: %s", exc)
+
+    # ── package.json main + scripts.start (Node / JS only) ───────────────────
+    pkg_path = root / "package.json"
+    if pkg_path.exists():
+        try:
+            pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
+            dirty = False
+
+            main_file = pkg.get("main", "")
+            if main_file and not (root / main_file).exists():
+                replacement = _best_replacement(main_file, root)
+                if replacement:
+                    pkg["main"] = replacement
+                    dirty = True
+                    logger.info("[Scaffold] package.json main: '%s' → '%s'", main_file, replacement)
+
+            scripts = pkg.get("scripts", {})
+            start_cmd = scripts.get("start", "")
+            # Match patterns like: node app.js / ts-node src/index.ts
+            m = re.search(r'((?:node|ts-node|nodemon)\s+)(\S+\.\w+)', start_cmd)
+            if m:
+                ref_file = m.group(2)
+                if not (root / ref_file).exists():
+                    replacement = _best_replacement(ref_file, root)
+                    if replacement:
+                        scripts["start"] = start_cmd.replace(ref_file, replacement, 1)
+                        pkg["scripts"] = scripts
+                        dirty = True
+                        logger.info(
+                            "[Scaffold] package.json scripts.start: '%s' → '%s'",
+                            ref_file, replacement,
+                        )
+
+            if dirty:
+                pkg_path.write_text(json.dumps(pkg, indent=2) + "\n", encoding="utf-8")
+        except Exception as exc:
+            logger.warning("[Scaffold] Could not repair package.json references: %s", exc)
+
+
+# ── Dependency manifest sync ─────────────────────────────────────────────────
+
+# Import names that don't match their install name — mapped to the real package.
+# Covers the most common mismatches across languages.
+_JS_IMPORT_TO_PKG: dict[str, str] = {}  # JS import == package name in almost all cases
+
+_PY_IMPORT_TO_PKG: dict[str, str] = {
+    "PIL": "Pillow",
+    "cv2": "opencv-python",
+    "bs4": "beautifulsoup4",
+    "sklearn": "scikit-learn",
+    "yaml": "PyYAML",
+    "dotenv": "python-dotenv",
+    "jwt": "PyJWT",
+    "Crypto": "pycryptodome",
+    "magic": "python-magic",
+    "gi": "PyGObject",
+    "usb": "pyusb",
+    "serial": "pyserial",
+    "Image": "Pillow",
+}
+
+_NODE_BUILTINS = {
+    "fs", "path", "http", "https", "os", "url", "util", "crypto",
+    "stream", "events", "buffer", "child_process", "cluster",
+    "net", "dns", "tls", "zlib", "assert", "readline", "vm",
+    "process", "module", "timers", "querystring", "string_decoder",
+    "perf_hooks", "worker_threads", "v8", "domain", "punycode",
+}
+
+_PY_STDLIB = {
+    "os", "sys", "re", "json", "time", "datetime", "math", "random",
+    "hashlib", "hmac", "base64", "urllib", "http", "html", "xml",
+    "csv", "io", "collections", "itertools", "functools", "pathlib",
+    "shutil", "tempfile", "threading", "subprocess", "socket",
+    "logging", "traceback", "copy", "struct", "uuid", "enum",
+    "abc", "typing", "dataclasses", "contextlib", "string",
+    "secrets", "sqlite3", "pickle", "shelve", "marshal", "argparse",
+    "unittest", "doctest", "pdb", "profile", "cProfile", "dis",
+    "ast", "inspect", "importlib", "pkgutil", "zipfile", "tarfile",
+    "gzip", "bz2", "lzma", "configparser", "tomllib", "platform",
+}
+
+
+def _sync_declared_deps(root: Path) -> None:
+    """Auto-add undeclared dependencies to the relevant manifest.
+
+    Scans source files for every package they import/require and adds
+    any that are missing from the manifest.  Covers:
+      - Node/JS  → package.json (require + ESM import)
+      - Python   → requirements.txt
+      - PHP      → composer.json
+      - Ruby     → Gemfile
+
+    Graceful degradation: if the resolved package name is wrong (e.g.
+    import alias mismatch), the Docker build will fail with a clear error
+    that the devops→coder routing will surface and fix — no deadlock.
+    """
+
+    # ── Node / JS ─────────────────────────────────────────────────────────────
+    pkg_path = root / "package.json"
+    if pkg_path.exists():
+        try:
+            pkg = json.loads(pkg_path.read_text(encoding="utf-8", errors="ignore"))
+            declared: set[str] = set()
+            for section in ("dependencies", "devDependencies", "peerDependencies"):
+                declared.update((pkg.get(section) or {}).keys())
+
+            required: set[str] = set()
+            for p in root.rglob("*.js"):
+                if any(part in _SKIP_DIRS for part in p.parts):
+                    continue
+                try:
+                    src = p.read_text(encoding="utf-8", errors="ignore")
+                except Exception:
+                    continue
+                for m in re.findall(r"""require\s*\(\s*['"]([^'"./][^'"]*)['"]\s*\)""", src):
+                    pkg_name = m.split("/")[0]
+                    if pkg_name.startswith("@"):
+                        parts = m.split("/")
+                        if len(parts) >= 2:
+                            required.add(f"{parts[0]}/{parts[1]}")
+                    else:
+                        required.add(pkg_name)
+                for m in re.findall(r"""from\s+['"]([^'"./][^'"]*)['"']""", src):
+                    required.add(m.split("/")[0])
+
+            missing = required - declared - _NODE_BUILTINS
+            if missing:
+                deps = pkg.setdefault("dependencies", {})
+                for name in sorted(missing):
+                    resolved = _JS_IMPORT_TO_PKG.get(name, name)
+                    deps[resolved] = "*"
+                    logger.info("[Scaffold] Auto-added JS dep '%s' to package.json", resolved)
+                pkg_path.write_text(json.dumps(pkg, indent=2) + "\n", encoding="utf-8")
+        except Exception as exc:
+            logger.warning("[Scaffold] Could not sync JS deps: %s", exc)
+
+    # ── Python ────────────────────────────────────────────────────────────────
+    req_path = root / "requirements.txt"
+    if req_path.exists():
+        try:
+            declared_py: set[str] = set()
+            req_text = req_path.read_text(encoding="utf-8", errors="ignore")
+            for line in req_text.splitlines():
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                name = re.split(r"[>=<!;\[~]", line)[0].strip().lower().replace("-", "_")
+                if name:
+                    declared_py.add(name)
+
+            required_py: set[str] = set()
+            for p in root.rglob("*.py"):
+                if any(part in _SKIP_DIRS for part in p.parts):
+                    continue
+                try:
+                    src = p.read_text(encoding="utf-8", errors="ignore")
+                except Exception:
+                    continue
+                for m in re.findall(r"^import\s+([\w]+)", src, re.MULTILINE):
+                    required_py.add(m)
+                for m in re.findall(r"^from\s+([\w]+)", src, re.MULTILINE):
+                    required_py.add(m)
+
+            missing_py: set[str] = set()
+            for name in required_py:
+                normalised = name.lower().replace("-", "_")
+                if normalised not in declared_py and name not in _PY_STDLIB:
+                    missing_py.add(name)
+
+            if missing_py:
+                lines = req_text.rstrip("\n").splitlines()
+                for name in sorted(missing_py):
+                    resolved = _PY_IMPORT_TO_PKG.get(name, name)
+                    lines.append(resolved)
+                    logger.info("[Scaffold] Auto-added Python dep '%s' to requirements.txt", resolved)
+                req_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        except Exception as exc:
+            logger.warning("[Scaffold] Could not sync Python deps: %s", exc)
+
+    # ── PHP / Composer ────────────────────────────────────────────────────────
+    composer_path = root / "composer.json"
+    if composer_path.exists():
+        try:
+            composer = json.loads(composer_path.read_text(encoding="utf-8", errors="ignore"))
+            declared_php: set[str] = set((composer.get("require") or {}).keys())
+            required_php: set[str] = set()
+            for p in root.rglob("*.php"):
+                if any(part in _SKIP_DIRS for part in p.parts):
+                    continue
+                try:
+                    src = p.read_text(encoding="utf-8", errors="ignore")
+                except Exception:
+                    continue
+                for m in re.findall(r"""['"]([a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+)['"]""", src):
+                    required_php.add(m)
+            missing_php = required_php - declared_php - {"php"}
+            if missing_php:
+                req_obj = composer.setdefault("require", {})
+                for name in sorted(missing_php):
+                    req_obj[name] = "*"
+                    logger.info("[Scaffold] Auto-added PHP dep '%s' to composer.json", name)
+                composer_path.write_text(json.dumps(composer, indent=2) + "\n", encoding="utf-8")
+        except Exception as exc:
+            logger.warning("[Scaffold] Could not sync PHP deps: %s", exc)
+
+    # ── Ruby / Gemfile ────────────────────────────────────────────────────────
+    gemfile_path = root / "Gemfile"
+    if gemfile_path.exists():
+        try:
+            gemfile_text = gemfile_path.read_text(encoding="utf-8", errors="ignore")
+            declared_rb: set[str] = set(re.findall(r"""gem\s+['"]([^'"]+)['"]""", gemfile_text))
+            required_rb: set[str] = set()
+            for p in root.rglob("*.rb"):
+                if any(part in _SKIP_DIRS for part in p.parts):
+                    continue
+                try:
+                    src = p.read_text(encoding="utf-8", errors="ignore")
+                except Exception:
+                    continue
+                for m in re.findall(r"""require\s+['"]([^'"./][^'"]*)['"']""", src):
+                    required_rb.add(m)
+            _RUBY_STDLIB = {"json", "uri", "net/http", "openssl", "base64", "digest",
+                            "time", "date", "pathname", "fileutils", "tempfile", "logger"}
+            missing_rb = required_rb - declared_rb - _RUBY_STDLIB
+            if missing_rb:
+                lines = gemfile_text.rstrip("\n").splitlines()
+                for name in sorted(missing_rb):
+                    lines.append(f"gem '{name}'")
+                    logger.info("[Scaffold] Auto-added Ruby gem '%s' to Gemfile", name)
+                gemfile_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        except Exception as exc:
+            logger.warning("[Scaffold] Could not sync Ruby deps: %s", exc)
+
+
 # ── Main scaffold function ─────────────────────────────────────────────────────
 
 def apply_minimal_scaffold(
@@ -493,6 +802,20 @@ def apply_minimal_scaffold(
         compose_path.write_text(
             _COMPOSE_TEMPLATE.format(host_port=host_port, container_port=container_port)
         )
+
+    # ── Universal launch-reference sync ──────────────────────────────────────
+    # Runs after every coder pass for all frameworks / languages / CMSes.
+    # Detects broken Dockerfile CMD and package.json references and patches
+    # them to match what the coder actually wrote — no LLM involvement needed.
+    _sync_launch_references(root)
+
+    # ── Dependency manifest sync ──────────────────────────────────────────────
+    # Scans source files for imported packages and auto-adds any that are
+    # missing from the manifest (package.json, requirements.txt, Gemfile,
+    # composer.json).  If the auto-added name turns out to be wrong the build
+    # will fail with a clear error that devops surfaces back to coder — which
+    # is still better than a silent deadlock at no_change_streak=3.
+    _sync_declared_deps(root)
 
     # ── Build report ─────────────────────────────────────────────────────────
     workspace_files = _list_workspace(root)

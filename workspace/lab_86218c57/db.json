@@ -1,0 +1,12 @@
+{
+  "users": [],
+  "sessions": [],
+  "coupons": [
+    {
+      "code": "WELCOME100",
+      "value": 100,
+      "used": false,
+      "usedBy": null
+    }
+  ]
+}

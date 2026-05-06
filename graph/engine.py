@@ -494,7 +494,18 @@ class PipelineGraph:
             logger.info("[GRAPH] route=devops->validator")
             return "validator"
         error = (result.get("error") or result.get("details") or "").lower()
-        if "syntax" in error or "import" in error or "module" in error:
+        _CODE_ERROR_SIGNALS = (
+            # Missing dependency / import errors (any language)
+            "cannot find module", "no module named", "modulenotfounderror",
+            "importerror", "unresolved import", "undefined:", "no such file",
+            # General code/syntax errors
+            "syntax", "import", "module",
+            # Runtime crashes surfaced from docker logs
+            "referenceerror", "typeerror", "nameerror",
+            "panic:", "traceback", "exception in thread",
+            "container crash",
+        )
+        if any(sig in error for sig in _CODE_ERROR_SIGNALS):
             self._set_handoff(
                 state,
                 reason="devops_detected_code_error",

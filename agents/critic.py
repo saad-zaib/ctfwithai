@@ -201,6 +201,102 @@ class CriticAgent:
         self.workspace_dir = Path(workspace_dir)
         self.plan = plan
 
+    def _check_undeclared_deps(self) -> list[str]:
+        """Cross-reference runtime imports against declared dependency manifests.
+
+        Scans all app source files for packages they import/require and verifies
+        each is declared in the relevant manifest (package.json, requirements.txt).
+        Flags missing declarations as blockers before the container is built.
+
+        Language-agnostic: works for Node/JS (require + ESM import) and Python.
+        """
+        issues: list[str] = []
+        ws = self.workspace_dir
+
+        # ── Node / JS ─────────────────────────────────────────────────────────
+        pkg_path = ws / "package.json"
+        if pkg_path.exists():
+            try:
+                pkg = json.loads(pkg_path.read_text(encoding="utf-8", errors="ignore"))
+                declared: set[str] = set()
+                for section in ("dependencies", "devDependencies", "peerDependencies"):
+                    declared.update((pkg.get(section) or {}).keys())
+                _NODE_BUILTINS = {
+                    "fs", "path", "http", "https", "os", "url", "util", "crypto",
+                    "stream", "events", "buffer", "child_process", "cluster",
+                    "net", "dns", "tls", "zlib", "assert", "readline", "vm",
+                    "process", "module", "timers", "querystring", "string_decoder",
+                    "perf_hooks", "worker_threads", "v8", "domain", "punycode",
+                }
+                required: set[str] = set()
+                for p in ws.rglob("*.js"):
+                    if any(part in _SKIP_DIRS for part in p.parts):
+                        continue
+                    try:
+                        src = p.read_text(encoding="utf-8", errors="ignore")
+                    except Exception:
+                        continue
+                    for m in re.findall(r"""require\s*\(\s*['"]([^'"./][^'"]*)['"]\s*\)""", src):
+                        pkg_name = m.split("/")[0]
+                        if pkg_name.startswith("@"):
+                            parts = m.split("/")
+                            if len(parts) >= 2:
+                                required.add(f"{parts[0]}/{parts[1]}")
+                        else:
+                            required.add(pkg_name)
+                    for m in re.findall(r"""from\s+['"]([^'"./][^'"]*)['"']""", src):
+                        required.add(m.split("/")[0])
+                for pkg_name in sorted(required - declared - _NODE_BUILTINS):
+                    issues.append(
+                        f"package.json missing dependency '{pkg_name}' "
+                        f"(used in source but not declared — add it to dependencies)"
+                    )
+            except Exception:
+                pass
+
+        # ── Python ────────────────────────────────────────────────────────────
+        req_path = ws / "requirements.txt"
+        if req_path.exists():
+            try:
+                declared_py: set[str] = set()
+                for line in req_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    line = line.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    name = re.split(r"[>=<!;\[~]", line)[0].strip().lower().replace("-", "_")
+                    if name:
+                        declared_py.add(name)
+                _PY_STDLIB = {
+                    "os", "sys", "re", "json", "time", "datetime", "math", "random",
+                    "hashlib", "hmac", "base64", "urllib", "http", "html", "xml",
+                    "csv", "io", "collections", "itertools", "functools", "pathlib",
+                    "shutil", "tempfile", "threading", "subprocess", "socket",
+                    "logging", "traceback", "copy", "struct", "uuid", "enum",
+                    "abc", "typing", "dataclasses", "contextlib", "string",
+                    "secrets", "sqlite3", "pickle", "shelve", "marshal",
+                }
+                required_py: set[str] = set()
+                for p in ws.rglob("*.py"):
+                    if any(part in _SKIP_DIRS for part in p.parts):
+                        continue
+                    try:
+                        src = p.read_text(encoding="utf-8", errors="ignore")
+                    except Exception:
+                        continue
+                    for m in re.findall(r"^import\s+([\w]+)", src, re.MULTILINE):
+                        required_py.add(m.lower().replace("-", "_"))
+                    for m in re.findall(r"^from\s+([\w]+)", src, re.MULTILINE):
+                        required_py.add(m.lower().replace("-", "_"))
+                for name in sorted(required_py - declared_py - _PY_STDLIB):
+                    issues.append(
+                        f"requirements.txt missing '{name}' "
+                        f"(imported in source but not declared)"
+                    )
+            except Exception:
+                pass
+
+        return issues
+
     def _deterministic_lint(self) -> tuple[list[str], list[str]]:
         """Run deterministic checks: syntax, required files, cross-references.
 
@@ -287,6 +383,10 @@ class CriticAgent:
         xref_issues = xref.check_all()
         issues.extend(xref_issues)
 
+        # Undeclared dependency checks (catches missing package.json / requirements.txt entries)
+        dep_issues = self._check_undeclared_deps()
+        issues.extend(dep_issues)
+
         return issues, warnings
 
     # Extensionless filenames that must be included in LLM samples
@@ -349,20 +449,28 @@ class CriticAgent:
             llm_blockers_raw = [str(x) for x in (res.get("blockers", []) or [])][:20]
             recommendations = [str(x) for x in (res.get("recommendations", []) or [])][:20]
 
-            # Filter out LLM hallucinations about missing files that exist on disk
+            # Filter out LLM hallucinations about missing files that exist on disk.
+            # Only demote a blocker if ALL filenames it mentions actually exist in the
+            # manifest — meaning the LLM hallucinated the problem entirely.
+            # If ANY mentioned file is genuinely absent we keep the blocker so the
+            # coder receives actionable feedback (e.g. "app.js not found; server.js
+            # is present" must stay because app.js really is missing).
             manifest_lower = {f.lower() for f in all_files}
             manifest_lower.update({Path(f).name.lower() for f in all_files})
             filtered_blockers: list[str] = []
             for b in llm_blockers_raw:
                 b_lower = b.lower()
-                # Drop any blocker claiming a file is missing when it's in the manifest
                 if "missing" in b_lower or "not found" in b_lower or "does not exist" in b_lower:
-                    # Extract what file name it claims is missing
-                    suspected_false = False
-                    for fname in manifest_lower:
-                        if fname and fname in b_lower:
-                            suspected_false = True
-                            break
+                    mentioned: set[str] = set()
+                    for m in re.findall(r"['\"]([^'\"]{1,80})['\"]", b_lower):
+                        mentioned.add(m.strip())
+                    for m in re.findall(
+                        r'\b(\w[\w.-]{0,60}\.(?:js|mjs|cjs|ts|tsx|jsx|py|php|rb|go|json|yaml|yml|html|sh))\b',
+                        b_lower,
+                    ):
+                        mentioned.add(m.strip())
+                    # Only demote when every mentioned filename exists (pure hallucination)
+                    suspected_false = bool(mentioned) and all(f in manifest_lower for f in mentioned)
                     if suspected_false:
                         recommendations.append(f"[auto-demoted from blocker — file exists] {b}")
                         logger.info("[Critic] Demoted false-positive blocker: %s", b[:120])

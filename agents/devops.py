@@ -89,7 +89,9 @@ class DevOpsAgent:
                 error="",
             )
 
-        # Extract the most recent tool error snippet for routing/debug clarity.
+        # Extract the most informative error for routing.
+        # docker_logs returns status=ok (it fetched logs successfully) but its
+        # output may contain a fatal runtime crash — scan content too.
         last_error = next(
             (
                 f"{event.get('tool')}: {str(event.get('output', ''))[:300]}"
@@ -98,8 +100,28 @@ class DevOpsAgent:
             ),
             "",
         )
+        _CRASH_MARKERS = (
+            "cannot find module", "error: cannot find", "no such file",
+            "syntaxerror", "referenceerror", "typeerror",
+            "importerror", "modulenotfounderror", "no module named",
+            "error: failed to", "fatal error", "traceback (most recent",
+            "exception in thread", "panic:", "undefined: ", "unresolved import",
+        )
+        crash_snippet = ""
+        for event in reversed(tool_events):
+            if str(event.get("tool")) == "docker_logs":
+                log_out = str(event.get("output", ""))
+                low = log_out.lower()
+                if any(m in low for m in _CRASH_MARKERS):
+                    for line in log_out.splitlines():
+                        if any(m in line.lower() for m in _CRASH_MARKERS):
+                            crash_snippet = line.strip()[:300]
+                            break
+                break
         error_detail = evidence_summary
-        if last_error:
+        if crash_snippet:
+            error_detail = f"{error_detail} | Container crash: {crash_snippet}"
+        elif last_error:
             error_detail = f"{error_detail} | Last error: {last_error}"
 
         return DeployResult(
