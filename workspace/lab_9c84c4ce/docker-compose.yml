@@ -1,8 +1,0 @@
-services:
-  app:
-    build: .
-    ports:
-      - "3002:3002"
-    environment:
-      - FLAG=${FLAG:-CTF{flag_not_set}}
-    restart: unless-stopped
