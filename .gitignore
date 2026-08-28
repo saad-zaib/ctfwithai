@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+**/__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+env/
+venv/
+.venv/
+
+# Environment files
+.env
+.env.local
+.env.production
+.env.test
+
+# Runtime artifacts
+app/generated_machines/
+engine/workspace/
+
+# Logs
+logs/
+*.log
+
+# Claude Code internal directories
+.claude/
+
+# Node
+node_modules/
+dist/
+build/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/

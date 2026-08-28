@@ -1,0 +1,22 @@
+[Unit]
+Description=CTFWithAI Engine (Lab Generation)
+After=network.target docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/ctfwithai/engine
+EnvironmentFile=/opt/ctfwithai/engine/.env
+ExecStart=/opt/ctfwithai/engine/env/bin/python main.py
+Restart=on-failure
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ctfwithai-engine
+
+# Allow Docker socket access
+SupplementaryGroups=docker
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,26 @@
+services:
+  traefik:
+    image: traefik:v2.10
+    container_name: traefik
+    command:
+      - "--api.insecure=true"
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--entrypoints.web.address=:80"
+    ports:
+      - "80:80"
+      - "8080:8080"
+    volumes:
+      - "/var/run/docker.sock:/var/run/docker.sock:ro"
+    networks:
+      - traefik_net
+      - wg_net
+    restart: unless-stopped
+
+networks:
+  traefik_net:
+    name: traefik_net
+    driver: bridge
+  wg_net:
+    name: wg_net
+    external: true

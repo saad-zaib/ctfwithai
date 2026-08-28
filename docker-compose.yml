@@ -1,0 +1,85 @@
+services:
+
+  mysql:
+    image: mysql:8.0
+    platform: linux/arm64/v8
+    container_name: ctfwithai-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:-changeme}
+      MYSQL_DATABASE: ${DB_NAME:-ctfwithai}
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${DB_PASSWORD:-changeme}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  engine:
+    build:
+      context: ./engine
+      dockerfile: Dockerfile
+    container_name: ctfwithai-engine
+    restart: unless-stopped
+    env_file: ./engine/.env
+    volumes:
+      - engine_workspace:/app/workspace
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9001/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+  app:
+    build:
+      context: ./app
+      dockerfile: Dockerfile
+    container_name: ctfwithai-app
+    restart: unless-stopped
+    env_file: ./app/.env
+    environment:
+      DB_HOST: mysql
+      DATABASE_URL: mysql+pymysql://${DB_USER:-root}:${DB_PASSWORD:-changeme}@mysql:3306/${DB_NAME:-ctfwithai}
+      CTF_ENGINE_URL: http://engine:9001
+      CTF_ENGINE_WORKSPACE_DIR: /app/engine_workspace
+      LOCAL_WORKSPACE_DIR: /app/generated_machines
+    volumes:
+      - app_machines:/app/generated_machines
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      mysql:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  frontend:
+    build:
+      context: ./app/web/frontend
+      dockerfile: Dockerfile
+      args:
+        # Empty = same-origin. Browser calls /api/... which nginx proxies to the app container.
+        REACT_APP_API_URL: ""
+    container_name: ctfwithai-frontend
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      # Place your SSL cert and key here on the host before starting.
+      # See deploy/ssl/README.md for instructions.
+      - /etc/ssl/ctfwithai:/etc/ssl/ctfwithai:ro
+    depends_on:
+      - app
+
+volumes:
+  mysql_data:
+  engine_workspace:
+  app_machines:

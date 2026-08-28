@@ -1,0 +1,24 @@
+[Unit]
+Description=CTFWithAI Backend API
+After=network.target mysql.service docker.service ctfwithai-engine.service
+Wants=ctfwithai-engine.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/ctfwithai/app
+EnvironmentFile=/opt/ctfwithai/app/.env
+ExecStart=/opt/ctfwithai/app/venv/bin/python -m uvicorn web.api.main:app \
+    --host 0.0.0.0 \
+    --port 8000 \
+    --no-server-header
+Restart=on-failure
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ctfwithai-app
+
+SupplementaryGroups=docker
+
+[Install]
+WantedBy=multi-user.target

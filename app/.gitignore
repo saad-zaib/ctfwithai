@@ -1,0 +1,62 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.pdb
+env/
+venv/
+.venv/
+
+# Environment
+.env
+.env.local
+.env.production
+.env.test
+
+# Generated lab files (large runtime artifacts)
+generated_machines/
+core/generated_machines/
+
+# Logs and debug output
+logs/
+*.log
+
+# Uploads
+uploads/
+
+# Node / frontend build
+node_modules/
+dist/
+build/
+out/
+.npm/
+.eslintcache
+.node_repl_history
+jspm_packages/
+lib-cov/
+coverage/
+yarn-debug.log*
+yarn-error.log*
+npm-debug.log*
+
+# IDE
+.vscode/
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Misc
+*.pid
+*.seed
+*.pid.lock
+.yarn/cache/
+.yarn/unplugged/
+.yarn/build-state.yml
+.yarn/install-state.gz

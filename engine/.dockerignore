@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+__pycache__/
+**/__pycache__/
+*.pyc
+*.pyo
+env/
+venv/
+.venv/
+workspace/
+.git/
+.gitignore
+*.md
+.vscode/
+.idea/
+ctf-engine/
